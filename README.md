@@ -4,10 +4,12 @@ Sagax is a credential discovery and distribution broker for multiple
 Kubernetes test clusters and many concurrent Codex CLI sessions or Git
 worktrees.
 
-A cluster-side agent reports heartbeats and a `cluster-admin` kubeconfig to a
-central broker over **TLS 1.3 with mutual TLS and HTTP/2**. The local `sagax`
-CLI discovers healthy clusters and materializes a **session-scoped**
-`KUBECONFIG` under `/tmp`; it never reads or writes `~/.kube/config`.
+A cluster-side agent reports heartbeats and `cluster-admin` credentials to a
+central broker over **TLS 1.3 with mutual TLS and HTTP/2**. The credentials are
+either a pre-provisioned kubeconfig or a short-lived token minted in-cluster.
+The local `sagax` CLI discovers healthy clusters and materializes a
+**session-scoped** `KUBECONFIG` under `/tmp`; it never reads or writes
+`~/.kube/config`.
 
 ```text
 +------------------------------+          +--------------------------------------+
@@ -31,13 +33,16 @@ CLI discovers healthy clusters and materializes a **session-scoped**
 | Binary | Package | Purpose |
 |--------|---------|---------|
 | `sagaxd` | `cmd/sagaxd` | mTLS broker: heartbeat ingestion, cluster registry, status sweeper, credential distribution |
-| `sagax-agent` | `cmd/sagax-agent` | Cluster-side reporter: reads a `cluster-admin` kubeconfig and sends heartbeats every 15s |
+| `sagax-agent` | `cmd/sagax-agent` | Cluster-side reporter: reads a pre-provisioned kubeconfig or mints a short-lived service account token, and sends heartbeats every 15s |
 | `sagax` | `cmd/sagax` | AI-friendly CLI: discovery, session-isolated `KUBECONFIG`, `exec`, embedded skill/rules |
 
 ## Features
 
 - **Automatic registration**: an agent deployed in a cluster reports metadata
   and credentials without manual kubeconfig maintenance.
+- **In-cluster credential minting**: with `--kubeconfig-source=tokenrequest`,
+  the agent calls the Kubernetes TokenRequest API for a dedicated service
+  account and rotates the short-lived token automatically.
 - **Health circuit breaker**: heartbeat age drives `healthy`, `stale`, and
   `offline` states. `GET /v1/clusters` never returns the kubeconfig.
 - **mTLS everywhere**: TLS 1.3, client certificates required, HTTP/2
@@ -128,7 +133,10 @@ Or run the binary directly:
 `deploy/runtime/` is gitignored because the optional state file contains
 credentials. Omit `--state-file` for in-memory-only operation.
 
-### 4. Create the agent's admin kubeconfig
+### 4. Create the agent's admin kubeconfig (file mode)
+
+Skip this section if you deploy the agent with `CREDENTIAL_MODE=tokenrequest`
+(see the alternative in step 6).
 
 The script reads the source kubeconfig through `kubectl --kubeconfig`; it does
 not modify it. The `server` field is rewritten to the externally reachable API
@@ -154,7 +162,7 @@ docker build -f deploy/docker/agent.Dockerfile \
 docker push registry.dev-1.internal:5000/sagax/agent:dev
 ```
 
-### 6. Deploy the agent
+### 6. Deploy the agent (file mode)
 
 ```bash
 KUBECONFIG_SOURCE=/tmp/sagax-kubeconfig-source \
@@ -171,6 +179,40 @@ API_SERVER=https://192.168.129.28:6443 \
 The agent runs as a single-replica Deployment in `sagax-system` with
 `strategy: Recreate`, so a `cluster_uid` change cannot race with the old
 record.
+
+#### Alternative: deploy with in-cluster credentials (recommended)
+
+`CREDENTIAL_MODE=tokenrequest` removes the need to pre-provision an admin
+kubeconfig. It requires a Kubernetes version with the stable TokenRequest API
+(v1.22+). The deployment script creates:
+
+- a `sagax-agent` ServiceAccount used by the agent pod;
+- a `sagax-agent-credential` ServiceAccount bound to `cluster-admin` (override
+  with `CREDENTIAL_CLUSTER_ROLE`);
+- a Role/RoleBinding that only allows the agent identity to create tokens for
+  `sagax-agent-credential`.
+
+The agent calls the TokenRequest API with its own projected token, builds a
+kubeconfig pointing at `API_SERVER`, sets `DEFAULT_NAMESPACE` as the context
+namespace, and rotates the token before it expires. The external API server
+certificate must be signed by the cluster CA mounted at
+`/var/run/secrets/kubernetes.io/serviceaccount/ca.crt`.
+
+```bash
+CREDENTIAL_MODE=tokenrequest \
+KUBECONFIG_SOURCE=/tmp/sagax-kubeconfig-source \
+CERT_DIR=$PWD/deploy/certs/out \
+CLUSTER_NAME=a \
+CLUSTER_UID=$(kubectl --kubeconfig /tmp/sagax-kubeconfig-source \
+  get namespace kube-system -o jsonpath='{.metadata.uid}') \
+BROKER_URL=https://192.168.128.103:8443 \
+API_SERVER=https://192.168.129.28:6443 \
+./scripts/deploy-agent.sh
+```
+
+Optional settings: `TOKEN_EXPIRATION` (default `1h`, Kubernetes minimum
+`10m`), `TOKEN_REFRESH_BEFORE` (default half the lifetime),
+`TOKEN_AUDIENCES`, and `TOKEN_SERVICE_ACCOUNT`.
 
 ### 7. Use the CLI
 
@@ -238,6 +280,33 @@ get independent paths even when launched by the same tool.
 | `3` | Target cluster unavailable (`stale` / `offline`, HTTP 409) | Circuit-break; do not retry; report `last_seen_at` and `healthy_clusters` |
 
 `sagax exec` passes the child's exit code through unchanged.
+
+## Agent credential modes
+
+| Mode | Setting | Requirements | Credential |
+|------|---------|--------------|------------|
+| `file` (default) | `--kubeconfig-source=file` or `KUBECONFIG_SOURCE=file` | `ADMIN_KUBECONFIG` file or Secret | Existing kubeconfig; `server` rewritten to `EXTERNAL_API_SERVER` |
+| `tokenrequest` | `--kubeconfig-source=tokenrequest` or `KUBECONFIG_SOURCE=tokenrequest` | Pod service account token plus RBAC from `CREDENTIAL_MODE=tokenrequest` | Short-lived token for `sagax-agent-credential`, rotated automatically |
+
+### Agent environment variables
+
+| Variable | Purpose |
+|----------|---------|
+| `BROKER_URL` | sagaxd base URL |
+| `CLUSTER_NAME` / `CLUSTER_UID` | Cluster identity |
+| `EXTERNAL_API_SERVER` | API server written into the kubeconfig; must be externally reachable over https |
+| `DEFAULT_NAMESPACE` | Default namespace reported to the broker |
+| `KUBECONFIG_SOURCE` | `file` (default) or `tokenrequest` |
+| `ADMIN_KUBECONFIG` | Kubeconfig path (file mode) |
+| `CA_FILE`, `CERT_FILE`, `KEY_FILE` | Broker mTLS material |
+| `TLS_SERVER_NAME` | Optional broker TLS server name override |
+| `TOKEN_SERVICE_ACCOUNT` | Service account to mint tokens for (default `sagax-agent-credential`) |
+| `TOKEN_NAMESPACE` | Namespace of that service account (default: pod namespace) |
+| `TOKEN_EXPIRATION` | Requested token lifetime (default `1h`, minimum `10m`) |
+| `TOKEN_REFRESH_BEFORE` | Refresh threshold (default half the lifetime) |
+| `TOKEN_AUDIENCES` | Comma-separated TokenRequest audiences |
+| `IN_CLUSTER_API_SERVER` | API server used for TokenRequest (default: `KUBERNETES_SERVICE_HOST`/`PORT`) |
+| `SA_TOKEN_FILE`, `SA_CA_FILE`, `SA_NAMESPACE_FILE` | Projected service account files |
 
 ## HTTP API
 
@@ -337,6 +406,13 @@ three intervals are configurable with `--stale-after`, `--offline-after`, and
 - The optional broker state file is `0600` and gitignored.
 - The CLI never reads or writes `~/.kube/config`. It only sets `KUBECONFIG`
   for the child process or prints a path for the current shell.
+- In `tokenrequest` mode the agent identity is granted `create
+  serviceaccounts/token` for the dedicated credential ServiceAccount, which is
+  bound to `cluster-admin`. Treat the agent pod as a privileged workload:
+  anyone who can run code in it can mint cluster-admin tokens. Tokens default
+  to `1h` and are rotated at half-life.
+- A tokenrequest kubeconfig embeds the cluster CA. The external API server
+  certificate must chain to that CA.
 - `sagax skill install --scope user` writes to `~/.codex/skills/sagax/`; use
   `--scope project` (the default) if you do not want to modify `~/.codex`.
 - `sagax instructions --write --scope user` writes to `~/.codex/AGENTS.md`;
@@ -376,7 +452,7 @@ The script verifies:
 cmd/                 sagaxd, sagax-agent, and sagax binaries
 internal/api/        shared JSON contracts
 internal/broker/     registry, status machine, mTLS HTTP server
-internal/agent/      heartbeat reporter and kubeconfig rewriting
+internal/agent/      heartbeat reporter, kubeconfig rewriting, TokenRequest minting
 internal/client/     shared mTLS HTTP/2 client
 internal/cli/        CLI, session isolation, skill/instructions writers
 internal/skill/      embedded SKILL.md and AGENTS.md

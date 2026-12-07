@@ -116,6 +116,10 @@ kubeconfig is never mutated.
   through.
 - The broker runs in Docker with host networking so it survives shell sessions.
   The state file is optional and stored in gitignored `deploy/runtime/`.
+- The acceptance run used the pre-provisioned kubeconfig (`file`) credential
+  mode. The `tokenrequest` mode is covered by unit and end-to-end tests with a
+  fake TokenRequest API but was not exercised against the real cluster in this
+  report.
 
 ## Reproduce
 

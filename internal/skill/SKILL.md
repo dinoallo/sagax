@@ -6,7 +6,9 @@ description: Discover healthy Kubernetes clusters through the sagax credential b
 # Sagax Kubernetes Environment Skill
 
 Sagax is a credential broker for multiple test Kubernetes clusters. Agents in
-each cluster report heartbeats and a `cluster-admin` kubeconfig to the broker.
+each cluster report heartbeats and `cluster-admin` credentials (a
+pre-provisioned kubeconfig or an in-cluster minted short-lived token) to the
+broker.
 The `sagax` CLI discovers healthy clusters and writes a per-session temporary
 `KUBECONFIG`; it never reads or writes `~/.kube/config`.
 

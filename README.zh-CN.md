@@ -2,15 +2,16 @@
 
 Sagax 是面向多 Kubernetes 测试集群、多 Codex CLI Session / 多 Git Worktree 场景的
 凭据自动发现与分发系统。集群侧 Agent 通过 **TLS 1.3 + 双向证书（mTLS）+ HTTP/2**
-向 Broker 上报心跳与 `cluster-admin` kubeconfig；本地 `sagax` CLI 自动发现健康集群，
-并把凭据写入当前 Session 专属的 `/tmp` 临时文件，**全程不读写 `~/.kube/config`**。
+向 Broker 上报心跳与 `cluster-admin` 凭据（预置 kubeconfig 或集群内签发的短期
+token）；本地 `sagax` CLI 自动发现健康集群，并把凭据写入当前 Session 专属的 `/tmp`
+临时文件，**全程不读写 `~/.kube/config`**。
 
 ## 组件
 
 | 二进制 | 作用 |
 |--------|------|
 | `sagaxd` | mTLS Broker：接收心跳、维护集群注册表、执行 healthy/stale/offline 状态判定、分发凭据 |
-| `sagax-agent` | 集群侧上报组件：读取 `cluster-admin` kubeconfig，默认每 15s 发送心跳 |
+| `sagax-agent` | 集群侧上报组件：读取预置 kubeconfig 或通过 TokenRequest 签发短期 token，默认每 15s 发送心跳 |
 | `sagax` | AI 友好的本地 CLI：集群发现、Session 隔离的 `KUBECONFIG`、`exec`、内嵌 Skill/规则 |
 
 ## 快速开始
@@ -35,7 +36,8 @@ docker run -d --name sagax-broker --network host \
   --state-file /state/state.json \
   --stale-after 60s --offline-after 300s
 
-# 4. 从现有 kubeconfig 的只读副本生成 Agent 用的 cluster-admin 凭据
+# 4. 从现有 kubeconfig 的只读副本生成 Agent 用的 cluster-admin 凭据（file 模式）
+#    使用下面的 tokenrequest 模式时跳过本步
 cp ~/.kube/config /tmp/sagax-kubeconfig-source
 python3 scripts/make-admin-kubeconfig.py \
   --source /tmp/sagax-kubeconfig-source \
@@ -48,7 +50,7 @@ docker build -f deploy/docker/agent.Dockerfile \
   -t registry.dev-1.internal:5000/sagax/agent:dev .
 docker push registry.dev-1.internal:5000/sagax/agent:dev
 
-# 6. 部署 Agent
+# 6. 部署 Agent（file 模式）
 KUBECONFIG_SOURCE=/tmp/sagax-kubeconfig-source \
 CERT_DIR=$PWD/deploy/certs/out \
 ADMIN_KUBECONFIG=/tmp/sagax-runtime/admin-kubeconfig-a \
@@ -59,6 +61,38 @@ BROKER_URL=https://192.168.128.103:8443 \
 API_SERVER=https://192.168.129.28:6443 \
 ./scripts/deploy-agent.sh
 ```
+
+### 集群内签发凭据（推荐）
+
+设置 `CREDENTIAL_MODE=tokenrequest` 后，无需预置 admin kubeconfig（要求 Kubernetes
+版本支持稳定的 TokenRequest API，v1.22+）。部署脚本会创建：
+
+- `sagax-agent` ServiceAccount：Agent Pod 的运行身份；
+- `sagax-agent-credential` ServiceAccount：绑定 `cluster-admin`（可用
+  `CREDENTIAL_CLUSTER_ROLE` 覆盖）；
+- Role/RoleBinding：只允许 `sagax-agent` 为 `sagax-agent-credential` 创建
+  token。
+
+Agent 使用自身的 projected token 调用 Kubernetes TokenRequest API，生成指向
+`API_SERVER` 的 kubeconfig，将 `DEFAULT_NAMESPACE` 设为 context 的默认命名空间，
+并在 token 过期前自动轮换。外部 API server 证书必须由 Pod 内挂载的集群 CA
+（`/var/run/secrets/kubernetes.io/serviceaccount/ca.crt`）签发。
+
+```bash
+CREDENTIAL_MODE=tokenrequest \
+KUBECONFIG_SOURCE=/tmp/sagax-kubeconfig-source \
+CERT_DIR=$PWD/deploy/certs/out \
+CLUSTER_NAME=a \
+CLUSTER_UID=$(kubectl --kubeconfig /tmp/sagax-kubeconfig-source \
+  get namespace kube-system -o jsonpath='{.metadata.uid}') \
+BROKER_URL=https://192.168.128.103:8443 \
+API_SERVER=https://192.168.129.28:6443 \
+./scripts/deploy-agent.sh
+```
+
+可选参数：`TOKEN_EXPIRATION`（默认 `1h`，Kubernetes 最小 `10m`）、
+`TOKEN_REFRESH_BEFORE`（默认为生命周期的一半）、`TOKEN_AUDIENCES`、
+`TOKEN_SERVICE_ACCOUNT`。
 
 ## CLI 使用
 
@@ -122,3 +156,9 @@ Broker 以**服务端收到心跳的时间** `last_seen_at` 为基准，避免�
   修改 `~/.codex`，请使用默认的 `--scope project`。
 - `sagax instructions --write --scope user` 会写 `~/.codex/AGENTS.md`；项目内
   使用请用 `--scope project`。
+- `tokenrequest` 模式下，Agent 身份拥有为专用凭据 ServiceAccount 创建
+  `serviceaccounts/token` 的权限，而该凭据 ServiceAccount 绑定了
+  `cluster-admin`。应将 Agent Pod 视为特权工作负载：任何能在其中执行代码的人
+  都可以签发 cluster-admin token。token 默认 `1h`，在生命周期过半时轮换。
+- tokenrequest 生成的 kubeconfig 内嵌集群 CA；外部 API server 证书必须能由该 CA
+  验证。

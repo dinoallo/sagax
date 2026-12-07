@@ -19,22 +19,24 @@ import (
 // Config is the agent configuration, normally supplied by environment
 // variables in the Deployment.
 type Config struct {
-	BrokerURL    string
-	ClusterName  string
-	ClusterUID   string
-	APIServer    string
-	Namespace    string
-	Kubeconfig   string
-	CAFile       string
-	CertFile     string
-	KeyFile      string
-	ServerName   string
-	Interval     time.Duration
-	Timeout      time.Duration
-	Labels       map[string]string
-	Summary      string
-	Capabilities []string
-	Once         bool
+	BrokerURL        string
+	ClusterName      string
+	ClusterUID       string
+	APIServer        string
+	Namespace        string
+	Kubeconfig       string
+	KubeconfigSource string
+	TokenRequest     TokenRequestConfig
+	CAFile           string
+	CertFile         string
+	KeyFile          string
+	ServerName       string
+	Interval         time.Duration
+	Timeout          time.Duration
+	Labels           map[string]string
+	Summary          string
+	Capabilities     []string
+	Once             bool
 }
 
 // Run reports immediately, then on every interval until ctx is cancelled.
@@ -42,8 +44,16 @@ func Run(ctx context.Context, cfg Config, logger *log.Logger) error {
 	if cfg.ClusterName == "" || cfg.ClusterUID == "" {
 		return fmt.Errorf("cluster name and cluster uid are required")
 	}
-	if cfg.BrokerURL == "" || cfg.Kubeconfig == "" || cfg.CAFile == "" || cfg.CertFile == "" || cfg.KeyFile == "" {
-		return fmt.Errorf("broker URL, kubeconfig, CA, certificate, and key are required")
+	if cfg.BrokerURL == "" || cfg.CAFile == "" || cfg.CertFile == "" || cfg.KeyFile == "" {
+		return fmt.Errorf("broker URL, CA, certificate, and key are required")
+	}
+	source := strings.TrimSpace(cfg.KubeconfigSource)
+	if source == "" {
+		source = KubeconfigSourceFile
+	}
+	cfg.KubeconfigSource = source
+	if cfg.APIServer == "" && source == KubeconfigSourceTokenRequest {
+		return fmt.Errorf("external API server is required when --kubeconfig-source=%s", KubeconfigSourceTokenRequest)
 	}
 	if cfg.Interval <= 0 {
 		cfg.Interval = 15 * time.Second
@@ -54,6 +64,11 @@ func Run(ctx context.Context, cfg Config, logger *log.Logger) error {
 	if logger == nil {
 		logger = log.New(os.Stderr, "", log.LstdFlags|log.LUTC)
 	}
+	provider, err := newCredentialProvider(cfg)
+	if err != nil {
+		return err
+	}
+	logger.Printf("credential source=%s", source)
 	client, err := brokerclient.New(brokerclient.Config{
 		BaseURL:    cfg.BrokerURL,
 		CAFile:     cfg.CAFile,
@@ -72,9 +87,9 @@ func Run(ctx context.Context, cfg Config, logger *log.Logger) error {
 	var lastHash string
 	first := true
 	send := func() error {
-		kubeconfig, err := readKubeconfig(cfg.Kubeconfig, cfg.APIServer)
+		kubeconfig, err := provider.Kubeconfig(ctx)
 		if err != nil {
-			logger.Printf("warning: read kubeconfig: %v", err)
+			logger.Printf("warning: load kubeconfig: %v", err)
 		}
 		sum := sha256.Sum256([]byte(kubeconfig))
 		hash := hex.EncodeToString(sum[:])
