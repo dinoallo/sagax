@@ -127,7 +127,9 @@ healthy list to suggest a replacement instead of retrying the failed cluster.
   sagax temporary file.
 - Connection settings may come from `SAGAX_*` environment variables or from
   `~/.config/sagax/config.json`, so run `sagax ls --json` before concluding that
-  `sagax` is not configured. If it reports `broker URL is required` or a missing
-  certificate file, report the missing `SAGAX_BROKER_URL`, `SAGAX_CA_FILE`,
-  `SAGAX_CERT_FILE`, or `SAGAX_KEY_FILE` setting instead of guessing API server
-  addresses.
+  `sagax` is not configured. If it reports `broker URL is required`, `broker URL
+  must use https`, or a missing certificate file, report the missing
+  `SAGAX_BROKER_URL`, `SAGAX_CA_FILE`, `SAGAX_CERT_FILE`, or `SAGAX_KEY_FILE`
+  setting instead of guessing API server addresses. A plaintext `http://` broker
+  is only valid when the user opted in with `insecure` or `SAGAX_INSECURE=true`;
+  never enable that opt-in yourself.

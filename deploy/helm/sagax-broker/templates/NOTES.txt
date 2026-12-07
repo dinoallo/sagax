@@ -2,7 +2,13 @@ Sagax broker has been deployed.
 
 Namespace: {{ .Release.Namespace }}
 Service:    {{ include "sagax-broker.fullname" . }}
-In-cluster: https://{{ include "sagax-broker.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.port }}
+In-cluster: {{ include "sagax-broker.scheme" . }}://{{ include "sagax-broker.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.port }}
+
+{{- if .Values.insecure.enabled }}
+WARNING: insecure mode is enabled. The broker speaks plaintext HTTP without
+client authentication, so anyone who can reach the Service can read cluster
+credentials. Use this for testing only.
+{{- end }}
 
 {{- if eq .Values.service.type "NodePort" }}
 
@@ -21,7 +27,13 @@ NodePort or LoadBalancer if agents run in other clusters.
 Verify the rollout:
   kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ include "sagax-broker.fullname" . }}
 
+{{- if .Values.insecure.enabled }}
+Next, install the sagax-agent chart in every managed cluster. It needs:
+  - broker.url pointing at this Service over http://
+  - broker.insecure=true (no certificates)
+{{- else }}
 Next, install the sagax-agent chart in every managed cluster. It needs:
   - broker.url pointing at an address in the broker certificate SANs
   - the same CA (tls.ca) that signs the broker certificate
   - an agent client certificate and key signed by that CA (tls.cert / tls.key)
+{{- end }}

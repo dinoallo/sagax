@@ -243,6 +243,129 @@ func TestServerIntegration(t *testing.T) {
 	}
 }
 
+func TestIsLoopbackListen(t *testing.T) {
+	tests := map[string]bool{
+		"127.0.0.1:8443":          true,
+		"[::1]:8443":              true,
+		"localhost:8443":          true,
+		"LOCALHOST:8443":          true,
+		":8443":                   false,
+		"0.0.0.0:8443":            false,
+		"[::]:8443":               false,
+		"192.0.2.1:8443":          false,
+		"broker.sagax.local:8443": false,
+		"8443":                    false,
+	}
+	for addr, want := range tests {
+		if got := isLoopbackListen(addr); got != want {
+			t.Errorf("isLoopbackListen(%q) = %v, want %v", addr, got, want)
+		}
+	}
+}
+
+func TestInsecureListenGuard(t *testing.T) {
+	discard := log.New(io.Discard, "", 0)
+	for _, addr := range []string{":0", "0.0.0.0:0", "192.0.2.1:0", "broker.sagax.local:0"} {
+		_, err := New(Config{Insecure: true, Listen: addr, StaleAfter: time.Second, OfflineAfter: 2 * time.Second, Logger: discard})
+		if err == nil || !strings.Contains(err.Error(), "--insecure requires a loopback") {
+			t.Errorf("listen %q: expected loopback guard error, got %v", addr, err)
+		}
+	}
+	for _, addr := range []string{"127.0.0.1:0", "[::1]:0", "localhost:0"} {
+		if _, err := New(Config{Insecure: true, Listen: addr, StaleAfter: time.Second, OfflineAfter: 2 * time.Second, Logger: discard}); err != nil {
+			t.Errorf("listen %q: %v", addr, err)
+		}
+	}
+	if _, err := New(Config{Insecure: true, Listen: "0.0.0.0:0", InsecureAllowNonLoopback: true, StaleAfter: time.Second, OfflineAfter: 2 * time.Second, Logger: discard}); err != nil {
+		t.Errorf("explicit non-loopback opt-in: %v", err)
+	}
+	// mTLS mode still requires certificate material.
+	if _, err := New(Config{Logger: discard}); err == nil || !strings.Contains(err.Error(), "--ca, --cert, and --key are required") {
+		t.Errorf("expected certificate error, got %v", err)
+	}
+}
+
+func TestServerInsecureIntegration(t *testing.T) {
+	srv, err := New(Config{
+		Insecure:      true,
+		Listen:        "127.0.0.1:0",
+		StaleAfter:    50 * time.Millisecond,
+		OfflineAfter:  150 * time.Millisecond,
+		SweepInterval: 20 * time.Millisecond,
+		Logger:        log.New(io.Discard, "", 0),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.Serve(ln) }()
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+		<-errCh
+	}()
+	baseURL := "http://" + ln.Addr().String()
+	client, err := brokerclient.New(brokerclient.Config{BaseURL: baseURL, Insecure: true, Timeout: 2 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	// No certificates anywhere: the plaintext round trip must just work.
+	if err := client.Heartbeat(ctx, testReq("a", "uid-a", "apiVersion: v1\nkind: Config\n")); err != nil {
+		t.Fatalf("heartbeat: %v", err)
+	}
+	clusters, err := client.List(ctx)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(clusters) != 1 || clusters[0].ClusterName != "a" {
+		t.Fatalf("unexpected clusters: %+v", clusters)
+	}
+	creds, err := client.Credentials(ctx, "a")
+	if err != nil || creds.Kubeconfig == "" {
+		t.Fatalf("credentials: %+v %v", creds, err)
+	}
+
+	// Without the opt-in the shared client refuses the plaintext URL.
+	if _, err := brokerclient.New(brokerclient.Config{BaseURL: baseURL}); err == nil || !strings.Contains(err.Error(), "must use https") {
+		t.Fatalf("expected https error, got %v", err)
+	}
+
+	// A TLS client cannot use the plaintext listener.
+	dir := t.TempDir()
+	bundle, err := testutil.Generate(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caPEM, err := os.ReadFile(bundle.CAFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(caPEM)
+	cert, err := tls.LoadX509KeyPair(bundle.ClientCertFile, bundle.ClientKeyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tlsClient := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		RootCAs:      pool,
+		Certificates: []tls.Certificate{cert},
+		ServerName:   "localhost",
+	}}}
+	// The URL scheme selects TLS, so use https:// against the plain listener.
+	if _, err := tlsClient.Get("https://" + ln.Addr().String() + api.PathClusters); err == nil {
+		t.Fatal("expected TLS handshake failure against the plaintext listener")
+	}
+}
+
 func isStatus(err error, status int) bool {
 	ae, ok := err.(*brokerclient.APIError)
 	return ok && ae.StatusCode == status

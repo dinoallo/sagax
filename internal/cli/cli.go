@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -40,7 +41,10 @@ type Options struct {
 	KeyFile    string
 	ServerName string
 	Timeout    time.Duration
-	config     *resolvedConfig
+	// Insecure allows a plaintext http:// broker without client certificates.
+	// Testing only. https:// brokers always use mTLS.
+	Insecure bool
+	config   *resolvedConfig
 }
 
 // Run executes the CLI and returns a deterministic exit code.
@@ -113,6 +117,7 @@ func addGlobalFlags(fs *flag.FlagSet, opts *Options) {
 	fs.StringVar(&opts.KeyFile, "key", envString("SAGAX_KEY_FILE", cfg.KeyFile), "client key (SAGAX_KEY_FILE)")
 	fs.StringVar(&opts.ServerName, "server-name", envString("SAGAX_TLS_SERVER_NAME", cfg.ServerName), "TLS server name override (SAGAX_TLS_SERVER_NAME)")
 	fs.DurationVar(&opts.Timeout, "timeout", envDuration("SAGAX_TIMEOUT", cfg.Timeout), "request timeout (SAGAX_TIMEOUT)")
+	fs.BoolVar(&opts.Insecure, "insecure", envBool("SAGAX_INSECURE", cfg.Insecure), "INSECURE: allow a plaintext http:// broker without client certificates (SAGAX_INSECURE)")
 }
 
 func newFlagSet(name string, opts *Options, stderr io.Writer) *flag.FlagSet {
@@ -340,6 +345,7 @@ func newClient(opts *Options) (*brokerclient.Client, error) {
 		KeyFile:    opts.KeyFile,
 		ServerName: opts.ServerName,
 		Timeout:    opts.Timeout,
+		Insecure:   opts.Insecure,
 	})
 }
 
@@ -459,6 +465,7 @@ Global flags (also available as SAGAX_* environment variables):
   --key           SAGAX_KEY_FILE
   --server-name   SAGAX_TLS_SERVER_NAME
   --timeout       SAGAX_TIMEOUT
+  --insecure      SAGAX_INSECURE   (allow a plaintext http:// broker; testing only)
 
 Configuration file: ~/.config/sagax/config.json (or $XDG_CONFIG_HOME/sagax/config.json).
 Flags override environment variables, which override the config file, which
@@ -482,6 +489,15 @@ func envDuration(key string, def time.Duration) time.Duration {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
 		if d, err := time.ParseDuration(v); err == nil {
 			return d
+		}
+	}
+	return def
+}
+
+func envBool(key string, def bool) bool {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			return b
 		}
 	}
 	return def

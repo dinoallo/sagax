@@ -4,8 +4,9 @@ Helm chart for `sagaxd`, the Sagax mTLS cluster credential broker.
 
 The broker listens on TLS 1.3 with mandatory client certificates, accepts agent
 heartbeats, keeps the cluster registry, and serves credentials to the `sagax`
-CLI. It is a singleton: the registry and optional state file are not
-replicated, so `replicaCount` must stay `1`.
+CLI. A plaintext `insecure.enabled` mode exists for isolated test setups. It is
+a singleton: the registry and optional state file are not replicated, so
+`replicaCount` must stay `1`.
 
 ## Install
 
@@ -36,6 +37,17 @@ Helm), use `tls.existingSecret` so Helm does not try to own it.
 
 The CA must be the same CA that signs the `agent.crt` and `cli.crt` client
 certificates.
+
+### Insecure mode (testing only)
+
+`insecure.enabled=true` starts `sagaxd` with `--insecure`: plaintext HTTP, no
+client authentication, and `tls.*` is ignored. Because the container listens
+on every interface, the chart also requires `insecure.allowNonLoopback=true`
+(which passes `--insecure-allow-non-loopback`); rendering fails otherwise.
+Agents then use `broker.insecure=true` with an `http://` `broker.url`, and the
+CLI needs `insecure: true` in its config file or `SAGAX_INSECURE=true`.
+Plaintext carries cluster admin credentials in the clear: never enable it
+outside an isolated test environment.
 
 ### Exposing the broker
 
@@ -109,6 +121,8 @@ container port instead.
 | `tls.ca` | string | `""` | Inline CA PEM (required without `existingSecret`) |
 | `tls.cert` | string | `""` | Inline server certificate PEM |
 | `tls.key` | string | `""` | Inline server key PEM |
+| `insecure.enabled` | bool | `false` | INSECURE: plaintext HTTP without mTLS (testing only; ignores `tls.*`) |
+| `insecure.allowNonLoopback` | bool | `false` | Required with `insecure.enabled` because the listener binds every interface |
 | `listen` | string | `""` | Listen address; defaults to `:containerPort` |
 | `containerPort` | int | `8443` | Container port; must match the port in `listen` |
 | `persistence.enabled` | bool | `false` | Create a PVC for the state file |
@@ -142,3 +156,5 @@ container port instead.
 - The ServiceAccount does not mount an API token; the broker never calls the
   Kubernetes API.
 - The TLS Secret holds the server private key. Restrict access to it.
+- `insecure.enabled` removes TLS and client authentication entirely. Anyone
+  who can reach the Service can then read cluster credentials. Testing only.

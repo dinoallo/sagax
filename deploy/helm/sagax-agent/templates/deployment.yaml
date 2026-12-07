@@ -19,9 +19,9 @@ spec:
       {{- include "sagax-agent.selectorLabels" . | nindent 6 }}
   template:
     metadata:
-      {{- if or (not .Values.tls.existingSecret) (and (eq .Values.credentials.mode "file") (not .Values.credentials.kubeconfigExistingSecret)) .Values.podAnnotations }}
+      {{- if or (and (not .Values.broker.insecure) (not .Values.tls.existingSecret)) (and (eq .Values.credentials.mode "file") (not .Values.credentials.kubeconfigExistingSecret)) .Values.podAnnotations }}
       annotations:
-        {{- if not .Values.tls.existingSecret }}
+        {{- if and (not .Values.broker.insecure) (not .Values.tls.existingSecret) }}
         checksum/tls: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
         {{- end }}
         {{- if and (eq .Values.credentials.mode "file") (not .Values.credentials.kubeconfigExistingSecret) }}
@@ -96,12 +96,17 @@ spec:
             - name: TLS_SERVER_NAME
               value: {{ . | quote }}
             {{- end }}
+            {{- if .Values.broker.insecure }}
+            - name: INSECURE
+              value: "true"
+            {{- else }}
             - name: CA_FILE
               value: /etc/sagax/tls/ca.crt
             - name: CERT_FILE
               value: /etc/sagax/tls/tls.crt
             - name: KEY_FILE
               value: /etc/sagax/tls/tls.key
+            {{- end }}
             {{- with .Values.cluster.labels }}
             - name: LABELS
               value: {{ toJson . | quote }}
@@ -138,10 +143,13 @@ spec:
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
+          {{- if or (not .Values.broker.insecure) (eq .Values.credentials.mode "file") .Values.extraVolumeMounts }}
           volumeMounts:
+            {{- if not .Values.broker.insecure }}
             - name: tls
               mountPath: /etc/sagax/tls
               readOnly: true
+            {{- end }}
             {{- if eq .Values.credentials.mode "file" }}
             - name: kubeconfig
               mountPath: /etc/sagax/kubeconfig
@@ -150,11 +158,14 @@ spec:
             {{- with .Values.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
+          {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
+      {{- if or (not .Values.broker.insecure) (eq .Values.credentials.mode "file") .Values.extraVolumes }}
       volumes:
+        {{- if not .Values.broker.insecure }}
         - name: tls
           secret:
             secretName: {{ include "sagax-agent.tlsSecretName" . }}
@@ -166,6 +177,7 @@ spec:
                 path: tls.crt
               - key: tls.key
                 path: tls.key
+        {{- end }}
         {{- if eq .Values.credentials.mode "file" }}
         - name: kubeconfig
           secret:
@@ -178,3 +190,4 @@ spec:
         {{- with .Values.extraVolumes }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
+      {{- end }}

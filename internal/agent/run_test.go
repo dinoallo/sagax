@@ -132,3 +132,64 @@ func TestRunTokenRequestEndToEnd(t *testing.T) {
 		t.Fatalf("heartbeat kubeconfig must not use the in-cluster server:\n%s", got.Kubeconfig)
 	}
 }
+
+// TestRunInsecurePlaintextBroker runs the heartbeat path against a plaintext
+// broker stub without any certificates, and checks that the opt-in is
+// still required.
+func TestRunInsecurePlaintextBroker(t *testing.T) {
+	var mu sync.Mutex
+	var heartbeat api.HeartbeatRequest
+	brokerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != api.PathHeartbeat {
+			http.NotFound(w, r)
+			return
+		}
+		if r.TLS != nil {
+			t.Error("plaintext broker stub received a TLS connection")
+		}
+		var req api.HeartbeatRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode heartbeat: %v", err)
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		heartbeat = req
+		mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer brokerSrv.Close()
+
+	kubeconfigPath := filepath.Join(t.TempDir(), "kubeconfig")
+	if err := os.WriteFile(kubeconfigPath, []byte("apiVersion: v1\nkind: Config\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{
+		BrokerURL:        brokerSrv.URL,
+		ClusterName:      "a",
+		ClusterUID:       "uid-a",
+		KubeconfigSource: KubeconfigSourceFile,
+		Kubeconfig:       kubeconfigPath,
+		Timeout:          5 * time.Second,
+		Once:             true,
+	}
+	logger := log.New(io.Discard, "", 0)
+
+	cfg.Insecure = true
+	if err := Run(context.Background(), cfg, logger); err != nil {
+		t.Fatalf("Run insecure: %v", err)
+	}
+	mu.Lock()
+	got := heartbeat
+	mu.Unlock()
+	if got.ClusterName != "a" || got.ClusterUID != "uid-a" {
+		t.Fatalf("unexpected heartbeat: %+v", got)
+	}
+
+	// Without the opt-in the agent still requires mTLS material.
+	cfg.Insecure = false
+	err := Run(context.Background(), cfg, logger)
+	if err == nil || !strings.Contains(err.Error(), "CA, certificate, and key are required") {
+		t.Fatalf("expected certificate error, got %v", err)
+	}
+}

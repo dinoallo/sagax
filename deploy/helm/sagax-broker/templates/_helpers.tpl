@@ -60,6 +60,28 @@ Name of the Secret holding the broker CA, server certificate and key.
 {{- end }}
 
 {{/*
+Container and Service port name: "https" for mTLS, "http" in insecure mode.
+*/}}
+{{- define "sagax-broker.portName" -}}
+{{- if .Values.insecure.enabled -}}
+http
+{{- else -}}
+https
+{{- end -}}
+{{- end }}
+
+{{/*
+Scheme clients must use to reach the broker.
+*/}}
+{{- define "sagax-broker.scheme" -}}
+{{- if .Values.insecure.enabled -}}
+http
+{{- else -}}
+https
+{{- end -}}
+{{- end }}
+
+{{/*
 Name of the ServiceAccount used by the broker pods.
 */}}
 {{- define "sagax-broker.serviceAccountName" -}}

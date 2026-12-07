@@ -36,7 +36,7 @@ func TestMain(m *testing.M) {
 	_ = os.Setenv("SAGAX_CONFIG_FILE", f.Name())
 	for _, key := range []string{
 		"SAGAX_BROKER_URL", "SAGAX_CA_FILE", "SAGAX_CERT_FILE", "SAGAX_KEY_FILE",
-		"SAGAX_TLS_SERVER_NAME", "SAGAX_TIMEOUT", "SAGAX_SESSION_ID", "SAGAX_CACHE_TTL",
+		"SAGAX_TLS_SERVER_NAME", "SAGAX_TIMEOUT", "SAGAX_SESSION_ID", "SAGAX_CACHE_TTL", "SAGAX_INSECURE",
 	} {
 		_ = os.Setenv(key, "")
 	}
@@ -129,7 +129,8 @@ func TestLoadConfigInvalid(t *testing.T) {
 	}{
 		{"invalid json", "{not json", "parse config"},
 		{"unknown field", `{"broker_url":"https://x","unknown":1}`, "parse config"},
-		{"invalid url", `{"broker_url":"http://x"}`, "broker_url must start with https://"},
+		{"http without insecure", `{"broker_url":"http://x"}`, `set "insecure": true`},
+		{"invalid url", `{"broker_url":"ftp://x","insecure":true}`, "broker_url must start with https://"},
 		{"invalid timeout", `{"timeout":"abc"}`, "invalid timeout"},
 		{"negative timeout", `{"timeout":"-1s"}`, "timeout must be positive"},
 	}
@@ -147,10 +148,24 @@ func TestLoadConfigInvalid(t *testing.T) {
 	}
 }
 
+func TestLoadConfigInsecure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"broker_url":"http://127.0.0.1:8443","insecure":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Insecure || cfg.BrokerURL != "http://127.0.0.1:8443" {
+		t.Fatalf("unexpected config: %+v", cfg)
+	}
+}
+
 func TestConfigPrecedence(t *testing.T) {
 	t.Setenv("SAGAX_BROKER_URL", "https://env.example:8443")
 	t.Setenv("SAGAX_TIMEOUT", "7s")
-	cfg := &resolvedConfig{BrokerURL: "https://config.example:8443", Timeout: 5 * time.Second}
+	cfg := &resolvedConfig{BrokerURL: "https://config.example:8443", Timeout: 5 * time.Second, Insecure: true}
 
 	opts := &Options{config: cfg}
 	fs := flag.NewFlagSet("test", flag.ContinueOnError)
@@ -176,6 +191,36 @@ func TestConfigPrecedence(t *testing.T) {
 	}
 	if opts.Timeout != 7*time.Second {
 		t.Fatalf("env timeout = %s", opts.Timeout)
+	}
+
+	// insecure: the config file enables it, the flag or env can disable it.
+	opts = &Options{config: cfg}
+	fs = flag.NewFlagSet("test", flag.ContinueOnError)
+	addGlobalFlags(fs, opts)
+	if err := fs.Parse(nil); err != nil {
+		t.Fatal(err)
+	}
+	if !opts.Insecure {
+		t.Fatal("config insecure = false")
+	}
+	opts = &Options{config: cfg}
+	fs = flag.NewFlagSet("test", flag.ContinueOnError)
+	addGlobalFlags(fs, opts)
+	if err := fs.Parse([]string{"--insecure=false"}); err != nil {
+		t.Fatal(err)
+	}
+	if opts.Insecure {
+		t.Fatal("flag --insecure=false must override the config file")
+	}
+	t.Setenv("SAGAX_INSECURE", "false")
+	opts = &Options{config: cfg}
+	fs = flag.NewFlagSet("test", flag.ContinueOnError)
+	addGlobalFlags(fs, opts)
+	if err := fs.Parse(nil); err != nil {
+		t.Fatal(err)
+	}
+	if opts.Insecure {
+		t.Fatal("env SAGAX_INSECURE=false must override the config file")
 	}
 }
 
@@ -248,5 +293,86 @@ func TestRunUsesConfigFile(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), `"cluster_name":"a"`) {
 		t.Fatalf("unexpected ls output: %s", stdout.String())
+	}
+}
+
+func TestRunInsecureUsesConfigFile(t *testing.T) {
+	srv, err := broker.New(broker.Config{
+		Insecure:      true,
+		Listen:        "127.0.0.1:0",
+		StaleAfter:    time.Second,
+		OfflineAfter:  2 * time.Second,
+		SweepInterval: 100 * time.Millisecond,
+		Logger:        log.New(io.Discard, "", 0),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	go func() { _ = srv.Serve(ln) }()
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+	}()
+	baseURL := "http://" + ln.Addr().String()
+	client, err := newClient(&Options{BrokerURL: baseURL, Insecure: true, Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Heartbeat(context.Background(), api.HeartbeatRequest{
+		ClusterName: "a", ClusterUID: "uid-a", APIServer: "https://192.0.2.10:6443", Kubeconfig: "apiVersion: v1\nkind: Config\n",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	cfgData, err := json.Marshal(map[string]any{
+		"broker_url": baseURL,
+		"insecure":   true,
+		"timeout":    "2s",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, cfgData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SAGAX_CONFIG_FILE", cfgPath)
+
+	// Plaintext from the config file; no certificates anywhere.
+	var stdout, stderr bytes.Buffer
+	if code := Run(context.Background(), []string{"ls", "--json"}, &stdout, &stderr); code != ExitSuccess {
+		t.Fatalf("ls exit %d: %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), `"cluster_name":"a"`) {
+		t.Fatalf("unexpected ls output: %s", stdout.String())
+	}
+
+	// The flag overrides the config file and refuses the plaintext broker.
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run(context.Background(), []string{"ls", "--insecure=false", "--json"}, &stdout, &stderr); code != ExitGeneral {
+		t.Fatalf("ls --insecure=false exit %d, want %d: %s", code, ExitGeneral, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "must use https") {
+		t.Fatalf("expected https error, got: %s", stderr.String())
+	}
+
+	// http:// in the config file is rejected without the explicit opt-in.
+	if err := os.WriteFile(cfgPath, []byte(`{"broker_url":"`+baseURL+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run(context.Background(), []string{"ls", "--json"}, &stdout, &stderr); code != ExitGeneral {
+		t.Fatalf("ls without insecure exit %d, want %d: %s", code, ExitGeneral, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), `"insecure": true`) {
+		t.Fatalf("expected insecure hint, got: %s", stderr.String())
 	}
 }

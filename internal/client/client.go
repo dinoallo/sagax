@@ -1,5 +1,6 @@
 // Package client implements the mTLS client used by sagax-agent and the
-// sagax CLI.
+// sagax CLI. An opt-in insecure mode allows a plaintext http:// broker for
+// testing; it never weakens certificate verification for https:// URLs.
 package client
 
 import (
@@ -28,9 +29,13 @@ type Config struct {
 	KeyFile    string
 	ServerName string
 	Timeout    time.Duration
+	// Insecure allows a plaintext http:// broker URL without client
+	// certificates. Testing only. https:// URLs always use mTLS.
+	Insecure bool
 }
 
-// Client is an HTTP/2 mTLS client for sagaxd.
+// Client is an HTTP/2 mTLS client for sagaxd, or a plaintext HTTP/1.1 client
+// when insecure mode is enabled for an http:// broker URL.
 type Client struct {
 	base *url.URL
 	http *http.Client
@@ -45,7 +50,12 @@ func New(cfg Config) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse broker URL: %w", err)
 	}
-	if base.Scheme != "https" {
+	// Plaintext is only reachable through the explicit insecure opt-in.
+	plaintext := cfg.Insecure && base.Scheme == "http"
+	if base.Scheme != "https" && !plaintext {
+		if base.Scheme == "http" {
+			return nil, fmt.Errorf("broker URL must use https (http:// requires insecure mode)")
+		}
 		return nil, fmt.Errorf("broker URL must use https")
 	}
 	if base.Path == "" {
@@ -56,6 +66,29 @@ func New(cfg Config) (*Client, error) {
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 10 * time.Second
 	}
+	transport := &http.Transport{
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          10,
+		MaxIdleConnsPerHost:   10,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: cfg.Timeout,
+	}
+	if !plaintext {
+		tlsCfg, err := loadTLSConfig(cfg, base.Hostname())
+		if err != nil {
+			return nil, err
+		}
+		transport.TLSClientConfig = tlsCfg
+	}
+	return &Client{
+		base: base,
+		http: &http.Client{Transport: transport, Timeout: cfg.Timeout},
+	}, nil
+}
+
+// loadTLSConfig builds the TLS 1.3 client configuration with mutual TLS.
+func loadTLSConfig(cfg Config, hostname string) (*tls.Config, error) {
 	if cfg.CAFile == "" || cfg.CertFile == "" || cfg.KeyFile == "" {
 		return nil, fmt.Errorf("CA, client certificate, and client key are required")
 	}
@@ -79,21 +112,9 @@ func New(cfg Config) (*Client, error) {
 		ServerName:   cfg.ServerName,
 	}
 	if tlsCfg.ServerName == "" {
-		tlsCfg.ServerName = base.Hostname()
+		tlsCfg.ServerName = hostname
 	}
-	transport := &http.Transport{
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          10,
-		MaxIdleConnsPerHost:   10,
-		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ResponseHeaderTimeout: cfg.Timeout,
-		TLSClientConfig:       tlsCfg,
-	}
-	return &Client{
-		base: base,
-		http: &http.Client{Transport: transport, Timeout: cfg.Timeout},
-	}, nil
+	return tlsCfg, nil
 }
 
 // RoundTrip executes a request through the shared HTTP/2 transport. It is

@@ -31,12 +31,15 @@ type Config struct {
 	CertFile         string
 	KeyFile          string
 	ServerName       string
-	Interval         time.Duration
-	Timeout          time.Duration
-	Labels           map[string]string
-	Summary          string
-	Capabilities     []string
-	Once             bool
+	// Insecure allows a plaintext http:// BrokerURL without a client
+	// certificate. Testing only. https:// brokers always use mTLS.
+	Insecure     bool
+	Interval     time.Duration
+	Timeout      time.Duration
+	Labels       map[string]string
+	Summary      string
+	Capabilities []string
+	Once         bool
 }
 
 // Run reports immediately, then on every interval until ctx is cancelled.
@@ -44,8 +47,11 @@ func Run(ctx context.Context, cfg Config, logger *log.Logger) error {
 	if cfg.ClusterName == "" || cfg.ClusterUID == "" {
 		return fmt.Errorf("cluster name and cluster uid are required")
 	}
-	if cfg.BrokerURL == "" || cfg.CAFile == "" || cfg.CertFile == "" || cfg.KeyFile == "" {
-		return fmt.Errorf("broker URL, CA, certificate, and key are required")
+	if cfg.BrokerURL == "" {
+		return fmt.Errorf("broker URL is required")
+	}
+	if !cfg.Insecure && (cfg.CAFile == "" || cfg.CertFile == "" || cfg.KeyFile == "") {
+		return fmt.Errorf("broker CA, certificate, and key are required")
 	}
 	source := strings.TrimSpace(cfg.KubeconfigSource)
 	if source == "" {
@@ -69,6 +75,9 @@ func Run(ctx context.Context, cfg Config, logger *log.Logger) error {
 		return err
 	}
 	logger.Printf("credential source=%s", source)
+	if cfg.Insecure && strings.HasPrefix(strings.ToLower(cfg.BrokerURL), "http://") {
+		logger.Printf("WARNING: insecure plaintext connection to broker %s (no TLS, no client authentication); testing only", cfg.BrokerURL)
+	}
 	client, err := brokerclient.New(brokerclient.Config{
 		BaseURL:    cfg.BrokerURL,
 		CAFile:     cfg.CAFile,
@@ -76,6 +85,7 @@ func Run(ctx context.Context, cfg Config, logger *log.Logger) error {
 		KeyFile:    cfg.KeyFile,
 		ServerName: cfg.ServerName,
 		Timeout:    cfg.Timeout,
+		Insecure:   cfg.Insecure,
 	})
 	if err != nil {
 		return err

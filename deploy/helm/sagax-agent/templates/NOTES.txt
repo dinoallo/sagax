@@ -19,6 +19,15 @@ Verify the rollout:
   kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ include "sagax-agent.fullname" . }}
   kubectl -n {{ .Release.Namespace }} logs deployment/{{ include "sagax-agent.fullname" . }}
 
+{{- if .Values.broker.insecure }}
+WARNING: broker.insecure is enabled. Heartbeats, including the admin
+kubeconfig or minted token, travel to the broker in plaintext. Testing only.
+
+Then check discovery from a host with the sagax CLI. No certificates are
+needed, but plaintext must be opted in explicitly:
+  SAGAX_INSECURE=true SAGAX_BROKER_URL={{ .Values.broker.url }} sagax ls --json
+{{- else }}
 Then check discovery from a host with the sagax CLI. Configure
 SAGAX_CA_FILE, SAGAX_CERT_FILE and SAGAX_KEY_FILE for the CLI certificate:
   SAGAX_BROKER_URL={{ .Values.broker.url }} sagax ls --json
+{{- end }}

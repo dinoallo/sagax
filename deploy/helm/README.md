@@ -180,8 +180,40 @@ helm template sagax-agent deploy/helm/sagax-agent \
 ```
 
 From the repository root, `make helm-lint` lints both charts and
-`make helm-test` renders them with scheduling and file-mode overrides and
-asserts the output.
+`make helm-test` renders them with scheduling, file-mode and insecure overrides
+and asserts the output.
+
+## Testing without TLS (insecure)
+
+Every chart refuses plaintext by default. For an isolated test cluster where
+certificates are in the way, opt in explicitly on both sides:
+
+```bash
+helm upgrade --install sagax-broker deploy/helm/sagax-broker \
+  --namespace sagax-system --create-namespace \
+  --set insecure.enabled=true --set insecure.allowNonLoopback=true \
+  --set service.type=NodePort --set service.nodePort=30443
+
+helm upgrade --install sagax-agent deploy/helm/sagax-agent \
+  --namespace sagax-system --create-namespace \
+  --kubeconfig "$KUBECONFIG_SOURCE" \
+  --set broker.url=http://192.168.128.103:30443 \
+  --set broker.insecure=true \
+  --set cluster.name=a --set cluster.uid="$CLUSTER_UID" \
+  --set cluster.apiServer=https://192.168.129.28:6443
+```
+
+No `tls.*` values are needed. On the CLI host, write
+`{"broker_url": "http://192.168.128.103:30443", "insecure": true}` to
+`~/.config/sagax/config.json`, or run
+`SAGAX_INSECURE=true SAGAX_BROKER_URL=http://192.168.128.103:30443 sagax ls --json`.
+
+Guardrails: `insecure` only unlocks `http://`; `https://` broker URLs still
+require full mTLS material. The broker chart refuses `insecure.enabled=true`
+without `insecure.allowNonLoopback=true` because its listener binds every
+interface. The agent's TokenRequest connection to the Kubernetes API stays on
+`https://`. Plaintext mode carries cluster admin credentials in the clear, so
+never enable it outside an isolated test environment.
 
 ## Values
 
@@ -196,8 +228,10 @@ asserts the output.
 
 ## Security notes
 
-- The broker and agents only speak TLS 1.3 with client certificates; there is
-  no plaintext listener.
+- The broker and agents only speak TLS 1.3 with client certificates by
+  default. Plaintext exists solely behind the explicit `insecure.enabled` /
+  `broker.insecure` opt-in documented above, and must stay limited to isolated
+  test environments.
 - In `tokenrequest` mode the agent pod can mint cluster-admin tokens. Treat it
   as a privileged workload and restrict who can exec into or modify it.
 - The broker state file (when `persistence.enabled=true`) contains cluster

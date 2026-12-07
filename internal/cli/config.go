@@ -20,6 +20,9 @@ type fileConfig struct {
 	KeyFile    string `json:"key_file"`
 	ServerName string `json:"server_name"`
 	Timeout    string `json:"timeout"`
+	// Insecure allows broker_url to use http:// without client certificates.
+	// Testing only. https:// URLs always use mTLS.
+	Insecure bool `json:"insecure"`
 }
 
 // resolvedConfig holds values loaded from the config file. Environment
@@ -31,6 +34,7 @@ type resolvedConfig struct {
 	KeyFile    string
 	ServerName string
 	Timeout    time.Duration
+	Insecure   bool
 }
 
 func defaultConfigPath() (string, error) {
@@ -100,7 +104,13 @@ func loadConfig(path string) (*resolvedConfig, error) {
 	}
 	cfg.BrokerURL = strings.TrimSpace(fc.BrokerURL)
 	cfg.ServerName = strings.TrimSpace(fc.ServerName)
-	if cfg.BrokerURL != "" && !strings.HasPrefix(cfg.BrokerURL, "https://") {
+	cfg.Insecure = fc.Insecure
+	switch {
+	case cfg.BrokerURL == "", strings.HasPrefix(cfg.BrokerURL, "https://"):
+	case strings.HasPrefix(cfg.BrokerURL, "http://") && cfg.Insecure:
+	case strings.HasPrefix(cfg.BrokerURL, "http://"):
+		return nil, fmt.Errorf("config %s: broker_url uses http://; set \"insecure\": true to allow a plaintext broker (testing only)", path)
+	default:
 		return nil, fmt.Errorf("config %s: broker_url must start with https://", path)
 	}
 	if fc.Timeout != "" {

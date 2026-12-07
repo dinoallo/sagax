@@ -31,9 +31,15 @@ type Config struct {
 	SweepInterval time.Duration
 	MaxBodyBytes  int64
 	Logger        *log.Logger
+	// Insecure serves plaintext HTTP without client authentication instead
+	// of mTLS. Testing only. It requires a loopback Listen address unless
+	// InsecureAllowNonLoopback is set, and it makes CAFile, CertFile and
+	// KeyFile optional.
+	Insecure                 bool
+	InsecureAllowNonLoopback bool
 }
 
-// Server is the sagaxd mTLS broker.
+// Server is the sagaxd mTLS broker, or a plaintext broker in insecure mode.
 type Server struct {
 	cfg         Config
 	reg         *Registry
@@ -58,27 +64,21 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = log.New(os.Stderr, "", log.LstdFlags|log.LUTC)
 	}
-	if cfg.CAFile == "" || cfg.CertFile == "" || cfg.KeyFile == "" {
-		return nil, fmt.Errorf("--ca, --cert, and --key are required")
-	}
-	caPEM, err := os.ReadFile(cfg.CAFile)
-	if err != nil {
-		return nil, fmt.Errorf("read CA file: %w", err)
-	}
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(caPEM) {
-		return nil, fmt.Errorf("no certificates found in %s", cfg.CAFile)
-	}
-	cert, err := tls.LoadX509KeyPair(cfg.CertFile, cfg.KeyFile)
-	if err != nil {
-		return nil, fmt.Errorf("load broker key pair: %w", err)
-	}
-	tlsConfig := &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		NextProtos:   []string{"h2", "http/1.1"},
-		ClientAuth:   tls.RequireAndVerifyClientCert,
-		ClientCAs:    pool,
-		Certificates: []tls.Certificate{cert},
+	var (
+		tlsConfig *tls.Config
+		err       error
+	)
+	if cfg.Insecure {
+		// A plaintext listener exposes cluster credentials to anyone who can
+		// reach it, so it is confined to loopback unless explicitly widened.
+		if !isLoopbackListen(cfg.Listen) && !cfg.InsecureAllowNonLoopback {
+			return nil, fmt.Errorf("--insecure requires a loopback --listen address such as 127.0.0.1:8443, or --insecure-allow-non-loopback")
+		}
+	} else {
+		tlsConfig, err = loadServerTLS(cfg.CAFile, cfg.CertFile, cfg.KeyFile)
+		if err != nil {
+			return nil, err
+		}
 	}
 	reg, err := NewRegistry(cfg.StaleAfter, cfg.OfflineAfter, cfg.StateFile, cfg.Logger)
 	if err != nil {
@@ -103,6 +103,47 @@ func New(cfg Config) (*Server, error) {
 		ErrorLog:          log.New(io.Discard, "", 0),
 	}
 	return s, nil
+}
+
+// loadServerTLS builds the TLS 1.3 configuration with mandatory client
+// certificates signed by the CA in caFile.
+func loadServerTLS(caFile, certFile, keyFile string) (*tls.Config, error) {
+	if caFile == "" || certFile == "" || keyFile == "" {
+		return nil, fmt.Errorf("--ca, --cert, and --key are required unless --insecure is set")
+	}
+	caPEM, err := os.ReadFile(caFile)
+	if err != nil {
+		return nil, fmt.Errorf("read CA file: %w", err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(caPEM) {
+		return nil, fmt.Errorf("no certificates found in %s", caFile)
+	}
+	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil {
+		return nil, fmt.Errorf("load broker key pair: %w", err)
+	}
+	return &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		NextProtos:   []string{"h2", "http/1.1"},
+		ClientAuth:   tls.RequireAndVerifyClientCert,
+		ClientCAs:    pool,
+		Certificates: []tls.Certificate{cert},
+	}, nil
+}
+
+// isLoopbackListen reports whether addr binds only the loopback interface.
+// An empty host (":8443") binds every interface and is not loopback.
+func isLoopbackListen(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // Handler returns the HTTP routing handler. It is exported for tests.
@@ -133,19 +174,26 @@ func (s *Server) StartSweeper() {
 	})
 }
 
-// ListenAndServe serves mTLS traffic until the listener fails or Shutdown is
-// called.
+// ListenAndServe serves mTLS traffic (or plaintext in insecure mode) until the
+// listener fails or Shutdown is called.
 func (s *Server) ListenAndServe() error {
 	ln, err := net.Listen("tcp", s.cfg.Listen)
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", s.cfg.Listen, err)
 	}
-	s.logger.Printf("sagaxd listening on %s (TLS 1.3, mTLS required)", s.cfg.Listen)
+	if s.tlsConfig == nil {
+		s.logger.Printf("WARNING: sagaxd listening on %s in INSECURE mode: plaintext HTTP, no TLS, no client authentication. Anyone who can reach this port can read cluster credentials. Testing only.", s.cfg.Listen)
+	} else {
+		s.logger.Printf("sagaxd listening on %s (TLS 1.3, mTLS required)", s.cfg.Listen)
+	}
 	return s.Serve(ln)
 }
 
 // Serve accepts connections on an existing listener. It is useful for tests.
 func (s *Server) Serve(ln net.Listener) error {
+	if s.tlsConfig == nil {
+		return s.httpServer.Serve(ln)
+	}
 	return s.httpServer.Serve(tls.NewListener(ln, s.tlsConfig))
 }
 

@@ -62,6 +62,13 @@ tls:
   cert: ""
   key: ""
 
+# INSECURE: serve plaintext HTTP without mTLS. For testing only. The Service
+# listens on all interfaces, so enabling it also requires allowNonLoopback,
+# which passes --insecure-allow-non-loopback to sagaxd. tls.* is ignored.
+insecure:
+  enabled: false
+  allowNonLoopback: false
+
 # Listen address for sagaxd. Defaults to ":<containerPort>".
 listen: ""
 # Container port; must match the port in listen.

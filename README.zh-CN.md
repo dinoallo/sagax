@@ -31,6 +31,7 @@ BROKER_IP=192.168.128.103 BROKER_DNS=broker.sagax.local \
 # 可通过 BROKER_SANS 追加逗号分隔的 openssl SAN，例如 Helm 部署使用的 Service DNS 名称
 
 # 3. 运行 Broker（推荐 Docker host 网络）
+#    不想准备证书的测试环境可以用 --insecure 明文模式，见下文「明文模式」
 docker build -f deploy/docker/broker.Dockerfile -t sagax-broker:dev .
 mkdir -p deploy/runtime
 docker run -d --name sagax-broker --network host \
@@ -145,6 +146,43 @@ helm upgrade --install sagax-agent deploy/helm/sagax-agent \
   Traefik TLSRoute、Istio TCP 路由），并为 Ingress 主机名配置证书 SAN。
   在实现之前，请使用 NodePort 或 LoadBalancer。
 
+## 明文模式（仅用于测试）
+
+默认所有组件都拒绝 `http://`。测试时如果嫌准备证书麻烦，需要在每一侧显式开启：
+
+```bash
+# 1. Broker：明文，不要求客户端证书。监听地址必须是 loopback，
+#    除非同时传 --insecure-allow-non-loopback。
+sagaxd --insecure --listen 127.0.0.1:8443
+
+# 2. CLI：一次性配置，不需要证书。
+cat > ~/.config/sagax/config.json <<'EOF'
+{
+  "broker_url": "http://127.0.0.1:8443",
+  "insecure": true
+}
+EOF
+sagax ls --json
+
+# 3. Agent（file 模式）：--insecure 或 INSECURE=true。
+sagax-agent --broker-url http://127.0.0.1:8443 --insecure \
+  --cluster-name a --cluster-uid uid-a --kubeconfig /path/to/kubeconfig --once
+```
+
+Helm 部署时，Broker chart 设置 `insecure.enabled=true` 和
+`insecure.allowNonLoopback=true`，Agent chart 设置 `broker.insecure=true` 并把
+`broker.url` 换成 `http://`，见 [deploy/helm](deploy/helm/README.zh-CN.md)。
+
+护栏：
+
+- `insecure` 只放开 `http://`。`https://` 的 Broker 地址仍然需要完整的 mTLS
+  材料，证书校验永远不会被跳过。
+- `sagaxd --insecure` 监听非 loopback 地址时，没有
+  `--insecure-allow-non-loopback` 会拒绝启动，每次启动都会打印告警。
+- Agent 访问 Kubernetes API（TokenRequest）仍然强制 `https://`，明文 API
+  server 依旧会被拒绝。
+- 明文模式会以明文传输集群管理员凭据，切勿在隔离的测试环境之外开启。
+
 ## CLI 使用
 
 ```bash
@@ -187,7 +225,8 @@ session 都会读到同一份配置：
 
 优先级：**命令行参数 > 环境变量 > 配置文件 > 内置默认值**。`SAGAX_SESSION_ID`
 和 `SAGAX_CACHE_TTL` 只支持环境变量，不从配置文件读取。配置文件只存放路径和
-URL，不存放私钥内容；`cli.key` 放在仓库之外并保持 `0600` 权限。
+URL，不存放私钥内容；`cli.key` 放在仓库之外并保持 `0600` 权限。`http://` 的
+`broker_url` 只有配合 `"insecure": true` 才会被接受，见上文「明文模式」。
 
 配置文件位于用户主目录下，因此同一用户启动的每个 Codex session（包括不同
 worktree 中的 session）都能读到。如果 session 运行在容器里、`HOME` 或

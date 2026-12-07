@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -33,6 +34,8 @@ func run() int {
 		offlineAfter  = flag.Duration("offline-after", 300*time.Second, "heartbeat age after which a cluster is offline")
 		sweepInterval = flag.Duration("sweep-interval", 10*time.Second, "status sweeper interval")
 		maxBodyBytes  = flag.Int64("max-body-bytes", 4<<20, "maximum heartbeat request body size")
+		insecure      = flag.Bool("insecure", envBool("SAGAX_INSECURE", false), "INSECURE: serve plaintext HTTP without mTLS (testing only; needs a loopback --listen)")
+		insecureAll   = flag.Bool("insecure-allow-non-loopback", envBool("SAGAX_INSECURE_ALLOW_NON_LOOPBACK", false), "INSECURE: allow --insecure on a non-loopback --listen address")
 		showVersion   = flag.Bool("version", false, "print version and exit")
 	)
 	flag.Parse()
@@ -59,6 +62,9 @@ func run() int {
 		SweepInterval: *sweepInterval,
 		MaxBodyBytes:  *maxBodyBytes,
 		Logger:        logger,
+
+		Insecure:                 *insecure,
+		InsecureAllowNonLoopback: *insecureAll,
 	})
 	if err != nil {
 		logger.Printf("startup failed: %v", err)
@@ -92,6 +98,15 @@ func run() int {
 func envString(key, def string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
+	}
+	return def
+}
+
+func envBool(key string, def bool) bool {
+	if v := os.Getenv(key); v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			return b
+		}
 	}
 	return def
 }

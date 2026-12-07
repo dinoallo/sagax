@@ -54,6 +54,10 @@ broker:
   # Optional TLS server name override (TLS_SERVER_NAME).
   serverName: ""
   timeout: 10s
+  # INSECURE: allow a plaintext http:// broker URL without client
+  # certificates (testing only). When true, tls.* is ignored and nothing is
+  # sent to authenticate the agent.
+  insecure: false
 
 cluster:
   # Required. Human-readable cluster name reported to the broker.

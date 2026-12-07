@@ -2,9 +2,10 @@
 
 `sagaxd`（Sagax mTLS 集群凭据 Broker）的 Helm Chart。
 
-Broker 仅监听 TLS 1.3 并强制要求客户端证书，接收 Agent 心跳、维护集群注册表，
-并向 `sagax` CLI 分发凭据。Broker 是单实例组件：注册表和可选状态文件不做
-多副本复制，因此 `replicaCount` 必须保持为 `1`。
+Broker 默认监听 TLS 1.3 并强制要求客户端证书，接收 Agent 心跳、维护集群注册表，
+并向 `sagax` CLI 分发凭据；另有仅供隔离测试环境使用的 `insecure.enabled` 明文
+模式。Broker 是单实例组件：注册表和可选状态文件不做多副本复制，因此
+`replicaCount` 必须保持为 `1`。
 
 ## 安装
 
@@ -34,6 +35,15 @@ Chart 会创建一个包含 `ca.crt`、`tls.crt` 和 `tls.key` 的
 接管它。
 
 CA 必须与签发 `agent.crt`、`cli.crt` 客户端证书的 CA 相同。
+
+### 明文模式（仅用于测试）
+
+`insecure.enabled=true` 会以 `--insecure` 启动 `sagaxd`：明文 HTTP、不校验
+客户端身份，`tls.*` 被忽略。由于容器监听所有网卡，Chart 还要求同时设置
+`insecure.allowNonLoopback=true`（它会传入 `--insecure-allow-non-loopback`），
+否则渲染直接报错。Agent 侧对应设置 `broker.insecure=true` 和 `http://` 的
+`broker.url`，CLI 在配置文件里写 `insecure: true` 或设置 `SAGAX_INSECURE=true`。
+明文会以明文传输集群管理员凭据，切勿在隔离的测试环境之外开启。
 
 ### 暴露 Broker
 
@@ -102,6 +112,8 @@ Chart 使用针对容器端口的 `tcpSocket` 探针。
 | `tls.ca` | string | `""` | 内联 CA PEM（未设置 `existingSecret` 时必填） |
 | `tls.cert` | string | `""` | 内联服务端证书 PEM |
 | `tls.key` | string | `""` | 内联服务端私钥 PEM |
+| `insecure.enabled` | bool | `false` | 明文 HTTP，不使用 mTLS（仅用于测试；忽略 `tls.*`） |
+| `insecure.allowNonLoopback` | bool | `false` | 监听绑定所有网卡，开启 `insecure.enabled` 时必须同时设置 |
 | `listen` | string | `""` | 监听地址；默认为 `:containerPort` |
 | `containerPort` | int | `8443` | 容器端口；必须与 `listen` 中的端口一致 |
 | `persistence.enabled` | bool | `false` | 是否为状态文件创建 PVC |
@@ -133,3 +145,5 @@ Chart 使用针对容器端口的 `tcpSocket` 探针。
 - Chart 以非 root 用户运行 `sagaxd`，根文件系统只读，并丢弃全部能力。
 - ServiceAccount 不挂载 API token；Broker 不调用 Kubernetes API。
 - TLS Secret 保存服务端私钥，请限制访问。
+- `insecure.enabled` 会完全去掉 TLS 和客户端认证，任何能访问 Service 的人都能
+  读取集群凭据。仅用于测试。

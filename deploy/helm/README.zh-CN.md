@@ -172,7 +172,37 @@ helm template sagax-agent deploy/helm/sagax-agent \
 ```
 
 在仓库根目录运行 `make helm-lint` 检查两个 Chart，运行 `make helm-test`
-用调度和 file 模式参数渲染并断言输出。
+用调度、file 模式和明文模式参数渲染并断言输出。
+
+## 不使用 TLS 的测试方式（明文模式）
+
+两个 Chart 默认都拒绝明文。在隔离的测试集群里如果嫌证书麻烦，需要在两侧显式开启：
+
+```bash
+helm upgrade --install sagax-broker deploy/helm/sagax-broker \
+  --namespace sagax-system --create-namespace \
+  --set insecure.enabled=true --set insecure.allowNonLoopback=true \
+  --set service.type=NodePort --set service.nodePort=30443
+
+helm upgrade --install sagax-agent deploy/helm/sagax-agent \
+  --namespace sagax-system --create-namespace \
+  --kubeconfig "$KUBECONFIG_SOURCE" \
+  --set broker.url=http://192.168.128.103:30443 \
+  --set broker.insecure=true \
+  --set cluster.name=a --set cluster.uid="$CLUSTER_UID" \
+  --set cluster.apiServer=https://192.168.129.28:6443
+```
+
+不需要任何 `tls.*` 参数。CLI 所在机器把
+`{"broker_url": "http://192.168.128.103:30443", "insecure": true}` 写入
+`~/.config/sagax/config.json`，或者直接运行
+`SAGAX_INSECURE=true SAGAX_BROKER_URL=http://192.168.128.103:30443 sagax ls --json`。
+
+护栏：`insecure` 只放开 `http://`，`https://` 的 Broker 地址仍然需要完整的 mTLS
+材料。Broker Chart 的监听地址绑定所有网卡，所以 `insecure.enabled=true` 时必须同时
+设置 `insecure.allowNonLoopback=true`，否则渲染直接报错。Agent 访问 Kubernetes API
+的 TokenRequest 连接仍然强制 `https://`。明文模式会以明文传输集群管理员凭据，
+切勿在隔离的测试环境之外开启。
 
 ## Values
 
@@ -187,7 +217,8 @@ helm template sagax-agent deploy/helm/sagax-agent \
 
 ## 安全说明
 
-- Broker 和 Agent 仅使用 TLS 1.3 + 客户端证书通信，没有明文监听。
+- Broker 和 Agent 默认仅使用 TLS 1.3 + 客户端证书通信。明文只存在于上文
+  `insecure.enabled` / `broker.insecure` 显式开启之后，且只能用于隔离的测试环境。
 - `tokenrequest` 模式下，Agent Pod 可以签发 cluster-admin token。请将其视为
   特权工作负载，限制 exec 和修改权限。
 - Broker 状态文件（`persistence.enabled=true` 时）包含集群凭据。请使用加密、

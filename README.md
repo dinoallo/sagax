@@ -46,7 +46,8 @@ The local `sagax` CLI discovers healthy clusters and materializes a
 - **Health circuit breaker**: heartbeat age drives `healthy`, `stale`, and
   `offline` states. `GET /v1/clusters` never returns the kubeconfig.
 - **mTLS everywhere**: TLS 1.3, client certificates required, HTTP/2
-  connection reuse.
+  connection reuse. An explicit `--insecure` opt-in enables plaintext for
+  isolated test setups.
 - **Session isolation**: every CLI session gets its own directory
   `/tmp/sagax-<session>-<cluster>/` with mode `0700` and a `0600` kubeconfig.
   `~/.kube/config` is never touched.
@@ -114,7 +115,8 @@ Generated files:
 ### 3. Run the broker
 
 The broker must listen on an address reachable by the agent pods. The
-examples use `192.168.128.103:8443`.
+examples use `192.168.128.103:8443`. For a certificate-free test setup see
+[Insecure plaintext mode](#insecure-plaintext-mode-testing-only).
 
 Docker with host networking is the most reliable way to keep the broker alive:
 
@@ -302,6 +304,45 @@ Run `make helm-lint` to lint both charts, and `make helm-test` to render them wi
   routing) and certificate SANs for the Ingress hostname. Until then, use
   NodePort or LoadBalancer.
 
+## Insecure plaintext mode (testing only)
+
+Every component refuses `http://` by default. When provisioning certificates
+is in the way of a test, opt in explicitly on each side:
+
+```bash
+# 1. Broker: plaintext, no client certificates. The listener must be loopback
+#    unless --insecure-allow-non-loopback is also passed.
+sagaxd --insecure --listen 127.0.0.1:8443
+
+# 2. CLI: one-time config, no certificates.
+cat > ~/.config/sagax/config.json <<'EOF'
+{
+  "broker_url": "http://127.0.0.1:8443",
+  "insecure": true
+}
+EOF
+sagax ls --json
+
+# 3. Agent (file mode): --insecure, or INSECURE=true.
+sagax-agent --broker-url http://127.0.0.1:8443 --insecure \
+  --cluster-name a --cluster-uid uid-a --kubeconfig /path/to/kubeconfig --once
+```
+
+With Helm, set `insecure.enabled=true` and `insecure.allowNonLoopback=true` on
+the broker chart, and `broker.insecure=true` with an `http://` `broker.url` on
+the agent chart; see [deploy/helm](deploy/helm/README.md).
+
+Guardrails:
+
+- `insecure` only unlocks `http://`. An `https://` broker URL still requires
+  the full mTLS material, and certificate verification is never skipped.
+- `sagaxd --insecure` refuses to start on a non-loopback address without
+  `--insecure-allow-non-loopback`, and logs a warning on every start.
+- The agent's connection to the Kubernetes API (TokenRequest) stays on
+  `https://`; a plaintext API server is still rejected.
+- Plaintext mode carries cluster admin credentials in the clear. Never enable
+  it outside an isolated test environment.
+
 ## CLI contract
 
 Standard output is machine-readable. Human diagnostics go to stderr.
@@ -344,7 +385,9 @@ running as the same user picks up the same connection settings.
 Precedence: **flags > environment variables > config file > built-in defaults**.
 `SAGAX_SESSION_ID` and `SAGAX_CACHE_TTL` are environment-only and are not read
 from the file. The file holds paths and URLs, not key material; keep `cli.key`
-outside the repository with mode `0600`.
+outside the repository with mode `0600`. An `http://` `broker_url` is only
+accepted together with `"insecure": true`; see
+[Insecure plaintext mode](#insecure-plaintext-mode-testing-only).
 
 Because the file lives under the user's home directory, every Codex session that
 runs as the same user sees it, including sessions in different worktrees. A
@@ -356,6 +399,7 @@ container) will not; point `SAGAX_CONFIG_FILE` at a path it can read instead.
 | Variable | Purpose |
 |----------|---------|
 | `SAGAX_CONFIG_FILE` | CLI configuration file (default `~/.config/sagax/config.json`) |
+| `SAGAX_INSECURE` | Allow a plaintext `http://` broker without client certificates (testing only) |
 | `SAGAX_BROKER_URL` | Broker base URL (`https://...`) |
 | `SAGAX_CA_FILE` | CA bundle |
 | `SAGAX_CERT_FILE` | CLI client certificate |
@@ -399,6 +443,7 @@ get independent paths even when launched by the same tool.
 | `ADMIN_KUBECONFIG` | Kubeconfig path (file mode) |
 | `CA_FILE`, `CERT_FILE`, `KEY_FILE` | Broker mTLS material |
 | `TLS_SERVER_NAME` | Optional broker TLS server name override |
+| `INSECURE` | Allow a plaintext `http://` `BROKER_URL` without client certificates (testing only) |
 | `TOKEN_SERVICE_ACCOUNT` | Service account to mint tokens for (default `sagax-agent-credential`) |
 | `TOKEN_NAMESPACE` | Namespace of that service account (default: pod namespace) |
 | `TOKEN_EXPIRATION` | Requested token lifetime (default `1h`, minimum `10m`) |
@@ -410,7 +455,9 @@ get independent paths even when launched by the same tool.
 ## HTTP API
 
 All endpoints require a client certificate signed by the broker CA. TLS 1.3 is
-the minimum version. JSON is used for requests and responses.
+the minimum version. JSON is used for requests and responses. The only
+exception is the explicit `sagaxd --insecure` test mode, which serves the same
+API over plaintext without client authentication.
 
 ### `POST /v1/agents/heartbeat`
 

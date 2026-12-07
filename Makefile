@@ -57,6 +57,11 @@ helm-lint:
 	  --set broker.url=https://broker.example.com:8443 \
 	  --set cluster.name=a --set cluster.uid=uid-a \
 	  --set tls.ca=dummy --set tls.cert=dummy --set tls.key=dummy
+	$(HELM) lint deploy/helm/sagax-broker \
+	  --set insecure.enabled=true --set insecure.allowNonLoopback=true
+	$(HELM) lint deploy/helm/sagax-agent \
+	  --set broker.insecure=true --set broker.url=http://broker.example.com:8443 \
+	  --set cluster.name=a --set cluster.uid=uid-a
 
 helm-template:
 	$(HELM) template sagax-broker deploy/helm/sagax-broker \
@@ -73,6 +78,12 @@ helm-template:
 	  --set broker.url=https://broker.example.com:8443 \
 	  --set cluster.name=a --set cluster.uid=uid-a \
 	  --set tls.ca=dummy --set tls.cert=dummy --set tls.key=dummy > /dev/null
+	$(HELM) template sagax-broker deploy/helm/sagax-broker \
+	  --set insecure.enabled=true --set insecure.allowNonLoopback=true > /dev/null
+	$(HELM) template sagax-agent deploy/helm/sagax-agent \
+	  --set broker.insecure=true --set broker.url=http://broker.example.com:8443 \
+	  --set cluster.name=a --set cluster.uid=uid-a \
+	  --set cluster.apiServer=https://192.0.2.10:6443 > /dev/null
 
 helm-test:
 	$(HELM) template sagax-broker deploy/helm/sagax-broker \
@@ -125,5 +136,29 @@ helm-test:
 	  --set cluster.name=a --set cluster.uid=uid-a \
 	  --set credentials.mode=file \
 	  --set credentials.kubeconfig='server: https://kubernetes.default.svc' \
+	  --set tls.ca=dummy --set tls.cert=dummy --set tls.key=dummy > /dev/null 2>&1
+	$(HELM) template sagax-broker deploy/helm/sagax-broker \
+	  --set insecure.enabled=true --set insecure.allowNonLoopback=true \
+	  > $(BROKER_RENDER)
+	@grep -q -- '--insecure-allow-non-loopback' $(BROKER_RENDER)
+	@grep -q 'targetPort: http' $(BROKER_RENDER)
+	@! grep -q 'tls.key' $(BROKER_RENDER)
+	@! grep -q '^kind: Secret' $(BROKER_RENDER)
+	$(HELM) template sagax-agent deploy/helm/sagax-agent \
+	  --set broker.insecure=true --set broker.url=http://broker.example.com:8443 \
+	  --set cluster.name=a --set cluster.uid=uid-a \
+	  --set cluster.apiServer=https://192.0.2.10:6443 \
+	  > $(AGENT_RENDER)
+	@grep -q 'name: INSECURE' $(AGENT_RENDER)
+	@! grep -q 'CERT_FILE' $(AGENT_RENDER)
+	@! grep -q '/etc/sagax/tls' $(AGENT_RENDER)
+	@! grep -q 'volumes:' $(AGENT_RENDER)
+	@! $(HELM) template sagax-broker deploy/helm/sagax-broker --set insecure.enabled=true > /dev/null 2>&1
+	@! $(HELM) template sagax-broker deploy/helm/sagax-broker \
+	  --set insecure.allowNonLoopback=true \
+	  --set tls.ca=dummy --set tls.cert=dummy --set tls.key=dummy > /dev/null 2>&1
+	@! $(HELM) template sagax-agent deploy/helm/sagax-agent \
+	  --set broker.url=http://broker.example.com:8443 \
+	  --set cluster.name=a --set cluster.uid=uid-a \
 	  --set tls.ca=dummy --set tls.cert=dummy --set tls.key=dummy > /dev/null 2>&1
 	@echo "helm-test: PASS"

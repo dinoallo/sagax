@@ -80,6 +80,14 @@ Secret 已经存在，请使用 `tls.existingSecret`，避免 Helm 尝试接管�
 
 `broker.url` 必须使用 Broker 证书 SAN 覆盖的地址。
 
+### 明文模式（仅用于测试）
+
+`broker.insecure=true` 允许用 `http://` 的 `broker.url` 连接以 `--insecure`
+运行的 Broker。此时 `tls.*` 被忽略，不会发送客户端证书，Chart 会给 Agent 传入
+`INSECURE=true`。心跳内容（包括 admin kubeconfig 或签发的 token）会以明文传输，
+切勿在隔离的测试环境之外开启。即使设置了 `insecure`，`https://` 的 `broker.url`
+仍然需要完整的 mTLS 材料。
+
 ## Values
 
 | 键 | 类型 | 默认值 | 说明 |
@@ -104,6 +112,7 @@ Secret 已经存在，请使用 `tls.existingSecret`，避免 Helm 尝试接管�
 | `broker.url` | string | `""` | 必填，Broker 基础 URL（`https://...`） |
 | `broker.serverName` | string | `""` | TLS server name 覆盖 |
 | `broker.timeout` | string | `10s` | 心跳和 TokenRequest 超时 |
+| `broker.insecure` | bool | `false` | 允许明文 `http://` Broker，不需要客户端证书（仅用于测试；忽略 `tls.*`） |
 | `cluster.name` | string | `""` | 必填，集群名称 |
 | `cluster.uid` | string | `""` | 必填，全局唯一集群 UID |
 | `cluster.apiServer` | string | `""` | `tokenrequest` 模式下必填 |
@@ -145,3 +154,4 @@ Secret 已经存在，请使用 `tls.existingSecret`，避免 Helm 尝试接管�
 - 在 `tokenrequest` 模式下安装 Chart 需要 cluster-admin 权限，因为会创建
   ClusterRoleBinding 和 RBAC 资源。
 - TLS Secret 保存 Agent 客户端私钥，请限制访问。
+- `broker.insecure=true` 会以明文向 Broker 发送心跳（含管理员凭据）。仅用于测试。

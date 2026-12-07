@@ -50,6 +50,13 @@
         "key": { "type": "string" }
       }
     },
+    "insecure": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "allowNonLoopback": { "type": "boolean" }
+      }
+    },
     "listen": { "type": "string" },
     "containerPort": { "type": "integer", "minimum": 1, "maximum": 65535 },
     "persistence": {

@@ -28,9 +28,9 @@ spec:
     {{- toYaml .Values.service.loadBalancerSourceRanges | nindent 4 }}
   {{- end }}
   ports:
-    - name: https
+    - name: {{ include "sagax-broker.portName" . }}
       port: {{ .Values.service.port }}
-      targetPort: https
+      targetPort: {{ include "sagax-broker.portName" . }}
       protocol: TCP
       {{- if and (eq .Values.service.type "NodePort") .Values.service.nodePort }}
       nodePort: {{ .Values.service.nodePort }}

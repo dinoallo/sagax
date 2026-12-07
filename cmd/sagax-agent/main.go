@@ -17,6 +17,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -42,6 +43,7 @@ func run() int {
 		certFile           = flag.String("cert", envString("CERT_FILE", ""), "client certificate")
 		keyFile            = flag.String("key", envString("KEY_FILE", ""), "client key")
 		serverName         = flag.String("server-name", envString("TLS_SERVER_NAME", ""), "TLS server name override")
+		insecure           = flag.Bool("insecure", envBool("INSECURE", false), "INSECURE: allow a plaintext http:// broker URL (testing only)")
 		interval           = flag.Duration("interval", envDuration("HEARTBEAT_INTERVAL", 15*time.Second), "heartbeat interval")
 		timeout            = flag.Duration("timeout", envDuration("HEARTBEAT_TIMEOUT", 10*time.Second), "request timeout")
 		labelsValue        = flag.String("labels", envString("LABELS", ""), "labels as JSON or key=value,key=value")
@@ -99,6 +101,7 @@ func run() int {
 		CertFile:     *certFile,
 		KeyFile:      *keyFile,
 		ServerName:   *serverName,
+		Insecure:     *insecure,
 		Interval:     *interval,
 		Timeout:      *timeout,
 		Labels:       labels,
@@ -123,6 +126,15 @@ func envDuration(key string, def time.Duration) time.Duration {
 	if v := os.Getenv(key); v != "" {
 		if d, err := time.ParseDuration(v); err == nil {
 			return d
+		}
+	}
+	return def
+}
+
+func envBool(key string, def bool) bool {
+	if v := os.Getenv(key); v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			return b
 		}
 	}
 	return def

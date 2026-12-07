@@ -35,7 +35,8 @@
       "properties": {
         "url": { "type": "string" },
         "serverName": { "type": "string" },
-        "timeout": { "type": "string" }
+        "timeout": { "type": "string" },
+        "insecure": { "type": "boolean" }
       }
     },
     "cluster": {

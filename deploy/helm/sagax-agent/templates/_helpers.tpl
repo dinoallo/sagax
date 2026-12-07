@@ -130,8 +130,19 @@ Validate the values that the templates depend on. Called from deployment.yaml.
 {{- if not .Values.broker.url -}}
 {{- fail "broker.url is required (for example https://192.168.128.103:8443)" -}}
 {{- end -}}
+{{- if .Values.broker.insecure -}}
+{{- if not (regexMatch "^https?://" .Values.broker.url) -}}
+{{- fail "broker.url must start with http:// or https://" -}}
+{{- end -}}
+{{- else -}}
 {{- if not (regexMatch "^https://" .Values.broker.url) -}}
-{{- fail "broker.url must start with https:// because the broker only speaks mTLS" -}}
+{{- fail "broker.url must start with https:// because the broker only speaks mTLS; set broker.insecure=true for a plaintext testing setup" -}}
+{{- end -}}
+{{- if not .Values.tls.existingSecret -}}
+{{- $ca := required "tls.ca is required when tls.existingSecret is not set" .Values.tls.ca -}}
+{{- $cert := required "tls.cert is required when tls.existingSecret is not set" .Values.tls.cert -}}
+{{- $key := required "tls.key is required when tls.existingSecret is not set" .Values.tls.key -}}
+{{- end -}}
 {{- end -}}
 {{- if not .Values.cluster.name -}}
 {{- fail "cluster.name is required" -}}
@@ -161,10 +172,5 @@ Validate the values that the templates depend on. Called from deployment.yaml.
 {{- end -}}
 {{- if and (eq $mode "tokenrequest") (not .Values.serviceAccount.automount) -}}
 {{- fail "serviceAccount.automount must be true in tokenrequest mode" -}}
-{{- end -}}
-{{- if not .Values.tls.existingSecret -}}
-{{- $ca := required "tls.ca is required when tls.existingSecret is not set" .Values.tls.ca -}}
-{{- $cert := required "tls.cert is required when tls.existingSecret is not set" .Values.tls.cert -}}
-{{- $key := required "tls.key is required when tls.existingSecret is not set" .Values.tls.key -}}
 {{- end -}}
 {{- end -}}

@@ -85,6 +85,15 @@ try to own it.
 
 `broker.url` must use an address covered by the broker certificate SANs.
 
+### Insecure mode (testing only)
+
+`broker.insecure=true` allows an `http://` `broker.url` against a broker that
+runs with `--insecure`. `tls.*` is then ignored and no client certificate is
+sent; the chart passes `INSECURE=true` to the agent. Plaintext carries the
+heartbeat payload, including the admin kubeconfig or minted token, in the
+clear: never enable it outside an isolated test environment. An `https://`
+`broker.url` still requires full mTLS material even when `insecure` is set.
+
 ## Values
 
 | Key | Type | Default | Description |
@@ -109,6 +118,7 @@ try to own it.
 | `broker.url` | string | `""` | Required broker base URL (`https://...`) |
 | `broker.serverName` | string | `""` | TLS server name override |
 | `broker.timeout` | string | `10s` | Heartbeat and TokenRequest timeout |
+| `broker.insecure` | bool | `false` | Allow a plaintext `http://` broker without client certificates (testing only; ignores `tls.*`) |
 | `cluster.name` | string | `""` | Required cluster name |
 | `cluster.uid` | string | `""` | Required globally unique cluster UID |
 | `cluster.apiServer` | string | `""` | Required in `tokenrequest` mode |
@@ -151,3 +161,5 @@ try to own it.
 - Installing the chart in `tokenrequest` mode requires cluster-admin
   privileges because it creates a ClusterRoleBinding and RBAC resources.
 - The TLS Secret holds the agent client private key. Restrict access to it.
+- `broker.insecure=true` sends heartbeats, including admin credentials, to the
+  broker in plaintext. Testing only.
