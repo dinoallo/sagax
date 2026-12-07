@@ -289,7 +289,7 @@ helm upgrade --install sagax-agent deploy/helm/sagax-agent \
   --set-file tls.key=deploy/certs/out/agent.key
 ```
 
-Run `make helm-lint` to lint both charts.
+Run `make helm-lint` to lint both charts, and `make helm-test` to render them with scheduling and file-mode overrides and assert the output.
 
 ### Roadmap
 

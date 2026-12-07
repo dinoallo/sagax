@@ -136,7 +136,7 @@ helm upgrade --install sagax-agent deploy/helm/sagax-agent \
   --set-file tls.key=deploy/certs/out/agent.key
 ```
 
-运行 `make helm-lint` 检查两个 Chart。
+运行 `make helm-lint` 检查两个 Chart，运行 `make helm-test` 用调度和 file 模式参数渲染并断言输出。
 
 ### 后续计划
 

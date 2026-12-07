@@ -179,6 +179,10 @@ helm template sagax-agent deploy/helm/sagax-agent \
   --set tls.ca=dummy --set tls.cert=dummy --set tls.key=dummy
 ```
 
+From the repository root, `make helm-lint` lints both charts and
+`make helm-test` renders them with scheduling and file-mode overrides and
+asserts the output.
+
 ## Values
 
 - [`sagax-broker` values](./sagax-broker/README.md#values)

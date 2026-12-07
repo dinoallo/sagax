@@ -171,6 +171,9 @@ helm template sagax-agent deploy/helm/sagax-agent \
   --set tls.ca=dummy --set tls.cert=dummy --set tls.key=dummy
 ```
 
+在仓库根目录运行 `make helm-lint` 检查两个 Chart，运行 `make helm-test`
+用调度和 file 模式参数渲染并断言输出。
+
 ## Values
 
 - [`sagax-broker` values](./sagax-broker/README.zh-CN.md#values)

@@ -65,8 +65,14 @@ reference an existing Secret with a `kubeconfig` key:
 --set credentials.kubeconfigExistingSecret=sagax-agent-kubeconfig
 ```
 
+`credentials.kubeconfig` and `credentials.kubeconfigExistingSecret` are
+mutually exclusive; set only one.
+
 When `cluster.apiServer` is set, the agent rewrites the kubeconfig `server`
-field to that address.
+field to that address. If `cluster.apiServer` is empty and the inline
+kubeconfig uses `kubernetes.default.svc`, the chart fails because the broker
+rejects that address; set `cluster.apiServer` to an externally reachable
+`https` address.
 
 ## TLS
 
@@ -94,9 +100,10 @@ try to own it.
 | `podLabels` | map | `{}` | Extra pod labels |
 | `hostAliases` | list | `[]` | Extra `/etc/hosts` entries for the broker hostname |
 | `serviceAccount.create` | bool | `true` | Create the agent ServiceAccount |
-| `serviceAccount.name` | string | `""` | ServiceAccount name; defaults to the release name |
+| `serviceAccount.name` | string | `""` | ServiceAccount name; defaults to the chart fullname |
 | `serviceAccount.annotations` | map | `{}` | ServiceAccount annotations |
 | `serviceAccount.automount` | bool | `true` | Must be `true` in `tokenrequest` mode |
+| `serviceAccount.automountFileMode` | bool | `false` | Whether to mount a service account token in `file` mode; the agent does not call the Kubernetes API |
 | `podSecurityContext` | map | non-root, `1000:1000` | Pod security context |
 | `securityContext` | map | drop `ALL`, read-only root FS | Container security context |
 | `broker.url` | string | `""` | Required broker base URL (`https://...`) |
@@ -110,11 +117,11 @@ try to own it.
 | `cluster.summary` | string | `""` | Cluster summary |
 | `cluster.capabilities` | list | `[k8s-admin]` | Capabilities reported to the broker |
 | `credentials.mode` | string | `tokenrequest` | `file` or `tokenrequest` |
-| `credentials.kubeconfig` | string | `""` | Inline kubeconfig (file mode) |
-| `credentials.kubeconfigExistingSecret` | string | `""` | Existing kubeconfig Secret |
+| `credentials.kubeconfig` | string | `""` | Inline kubeconfig (file mode; mutually exclusive with `kubeconfigExistingSecret`) |
+| `credentials.kubeconfigExistingSecret` | string | `""` | Existing kubeconfig Secret (mutually exclusive with `kubeconfig`) |
 | `credentials.tokenServiceAccount` | string | `""` | Credential SA; defaults to `<fullname>-credential` |
 | `credentials.clusterRole` | string | `cluster-admin` | ClusterRole bound to the credential SA |
-| `credentials.tokenNamespace` | string | `""` | Credential SA namespace; defaults to the release namespace. The Role/RoleBinding are created there, and the namespace must already exist |
+| `credentials.tokenNamespace` | string | `""` | Credential SA namespace; defaults to the release namespace. The Role/RoleBinding are created there, and the namespace must already exist. The agent ServiceAccount is always referenced in the release namespace; if `serviceAccount.create=false`, that ServiceAccount must exist there |
 | `credentials.tokenExpiration` | string | `1h` | Requested token lifetime (minimum `10m`) |
 | `credentials.tokenRefreshBefore` | string | `""` | Refresh threshold; defaults to half the lifetime |
 | `credentials.tokenAudiences` | string | `""` | Comma-separated TokenRequest audiences |

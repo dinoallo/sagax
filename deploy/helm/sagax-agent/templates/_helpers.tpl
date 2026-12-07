@@ -60,6 +60,19 @@ Name of the ServiceAccount used by the agent pod.
 {{- end }}
 
 {{/*
+Whether the agent pod should mount a service account token. tokenrequest mode
+requires it; file mode defaults to no token because the agent does not call the
+Kubernetes API.
+*/}}
+{{- define "sagax-agent.automountServiceAccountToken" -}}
+{{- if eq .Values.credentials.mode "tokenrequest" -}}
+{{- .Values.serviceAccount.automount -}}
+{{- else -}}
+{{- .Values.serviceAccount.automountFileMode -}}
+{{- end -}}
+{{- end }}
+
+{{/*
 Name of the ServiceAccount whose cluster-admin token is minted in
 tokenrequest mode.
 */}}
@@ -138,6 +151,12 @@ Validate the values that the templates depend on. Called from deployment.yaml.
 {{- if eq $mode "file" -}}
 {{- if and (not .Values.credentials.kubeconfig) (not .Values.credentials.kubeconfigExistingSecret) -}}
 {{- fail "credentials.kubeconfig or credentials.kubeconfigExistingSecret is required in file mode" -}}
+{{- end -}}
+{{- if and .Values.credentials.kubeconfig .Values.credentials.kubeconfigExistingSecret -}}
+{{- fail "credentials.kubeconfig and credentials.kubeconfigExistingSecret are mutually exclusive; set only one" -}}
+{{- end -}}
+{{- if and (not .Values.cluster.apiServer) .Values.credentials.kubeconfig (contains "kubernetes.default.svc" .Values.credentials.kubeconfig) -}}
+{{- fail "credentials.kubeconfig uses kubernetes.default.svc and cluster.apiServer is empty; set cluster.apiServer to an externally reachable https address" -}}
 {{- end -}}
 {{- end -}}
 {{- if and (eq $mode "tokenrequest") (not .Values.serviceAccount.automount) -}}

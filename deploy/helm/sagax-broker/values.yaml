@@ -28,6 +28,8 @@ podSecurityContext:
   runAsUser: 65534
   runAsGroup: 65534
   fsGroup: 65534
+  # Avoid a recursive chown on every pod start. Requires Kubernetes 1.22+.
+  fsGroupChangePolicy: OnRootMismatch
   seccompProfile:
     type: RuntimeDefault
 
@@ -44,6 +46,7 @@ service:
   # Used when type=NodePort.
   nodePort: null
   clusterIP: ""
+  # Deprecated in Kubernetes 1.24+ but still supported by many cloud providers.
   loadBalancerIP: ""
   loadBalancerSourceRanges: []
   externalTrafficPolicy: ""

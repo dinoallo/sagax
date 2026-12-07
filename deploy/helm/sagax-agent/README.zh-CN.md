@@ -62,8 +62,13 @@ cluster-admin token。
 --set credentials.kubeconfigExistingSecret=sagax-agent-kubeconfig
 ```
 
+`credentials.kubeconfig` 和 `credentials.kubeconfigExistingSecret` 互斥，
+只能设置其中一个。
+
 设置 `cluster.apiServer` 时，Agent 会将 kubeconfig 的 `server` 字段改写为
-该地址。
+该地址。如果 `cluster.apiServer` 为空且内联 kubeconfig 使用了
+`kubernetes.default.svc`，Chart 会报错，因为 Broker 会拒绝该地址；请将
+`cluster.apiServer` 设置为外部可达的 `https` 地址。
 
 ## TLS
 
@@ -90,9 +95,10 @@ Secret 已经存在，请使用 `tls.existingSecret`，避免 Helm 尝试接管�
 | `podLabels` | map | `{}` | 额外 Pod 标签 |
 | `hostAliases` | list | `[]` | Broker 主机名所需的额外 `/etc/hosts` 条目 |
 | `serviceAccount.create` | bool | `true` | 是否创建 Agent ServiceAccount |
-| `serviceAccount.name` | string | `""` | ServiceAccount 名称；默认取 release 名称 |
+| `serviceAccount.name` | string | `""` | ServiceAccount 名称；默认取 chart fullname |
 | `serviceAccount.annotations` | map | `{}` | ServiceAccount 注解 |
 | `serviceAccount.automount` | bool | `true` | `tokenrequest` 模式下必须为 `true` |
+| `serviceAccount.automountFileMode` | bool | `false` | `file` 模式下是否挂载 ServiceAccount token；Agent 不调用 Kubernetes API |
 | `podSecurityContext` | map | 非 root，`1000:1000` | Pod 安全上下文 |
 | `securityContext` | map | 丢弃 `ALL`、只读根文件系统 | 容器安全上下文 |
 | `broker.url` | string | `""` | 必填，Broker 基础 URL（`https://...`） |
@@ -106,11 +112,11 @@ Secret 已经存在，请使用 `tls.existingSecret`，避免 Helm 尝试接管�
 | `cluster.summary` | string | `""` | 集群摘要 |
 | `cluster.capabilities` | list | `[k8s-admin]` | 上报给 Broker 的能力 |
 | `credentials.mode` | string | `tokenrequest` | `file` 或 `tokenrequest` |
-| `credentials.kubeconfig` | string | `""` | 内联 kubeconfig（file 模式） |
-| `credentials.kubeconfigExistingSecret` | string | `""` | 已有 kubeconfig Secret |
+| `credentials.kubeconfig` | string | `""` | 内联 kubeconfig（file 模式；与 `kubeconfigExistingSecret` 互斥） |
+| `credentials.kubeconfigExistingSecret` | string | `""` | 已有 kubeconfig Secret（与 `kubeconfig` 互斥） |
 | `credentials.tokenServiceAccount` | string | `""` | 凭据 SA；默认 `<fullname>-credential` |
 | `credentials.clusterRole` | string | `cluster-admin` | 绑定到凭据 SA 的 ClusterRole |
-| `credentials.tokenNamespace` | string | `""` | 凭据 SA 命名空间；默认 release 命名空间。Role/RoleBinding 会创建在该命名空间，命名空间必须已存在 |
+| `credentials.tokenNamespace` | string | `""` | 凭据 SA 命名空间；默认 release 命名空间。Role/RoleBinding 会创建在该命名空间，命名空间必须已存在。Agent ServiceAccount 始终引用 release 命名空间；如果 `serviceAccount.create=false`，该 ServiceAccount 必须已存在于 release 命名空间 |
 | `credentials.tokenExpiration` | string | `1h` | 请求的 token 生命周期（最小 `10m`） |
 | `credentials.tokenRefreshBefore` | string | `""` | 刷新阈值；默认为生命周期的一半 |
 | `credentials.tokenAudiences` | string | `""` | 逗号分隔的 TokenRequest audiences |

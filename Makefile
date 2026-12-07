@@ -9,8 +9,10 @@ LDFLAGS := -s -w \
   -X github.com/dinoallo/sagax/internal/version.BuildDate=$(BUILD_DATE)
 GOFLAGS := -mod=mod -buildvcs=false
 HELM ?= helm
+BROKER_RENDER := /tmp/sagax-helm-test-broker.yaml
+AGENT_RENDER := /tmp/sagax-helm-test-agent.yaml
 
-.PHONY: all build build-cli test vet clean certs docker-build docker-push helm-lint helm-template
+.PHONY: all build build-cli test vet clean certs docker-build docker-push helm-lint helm-template helm-test
 
 all: build
 
@@ -71,3 +73,57 @@ helm-template:
 	  --set broker.url=https://broker.example.com:8443 \
 	  --set cluster.name=a --set cluster.uid=uid-a \
 	  --set tls.ca=dummy --set tls.cert=dummy --set tls.key=dummy > /dev/null
+
+helm-test:
+	$(HELM) template sagax-broker deploy/helm/sagax-broker \
+	  --set tls.ca=dummy --set tls.cert=dummy --set tls.key=dummy \
+	  --set persistence.enabled=true \
+	  --set nodeSelector.disktype=ssd \
+	  --set 'tolerations[0].key=node-role.kubernetes.io/control-plane' \
+	  --set 'tolerations[0].operator=Exists' \
+	  --set 'tolerations[0].effect=NoSchedule' \
+	  --set 'affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchExpressions[0].key=kubernetes.io/os' \
+	  --set 'affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchExpressions[0].operator=In' \
+	  --set 'affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchExpressions[0].values[0]=linux' \
+	  > $(BROKER_RENDER)
+	@grep -q 'nodeSelector:' $(BROKER_RENDER)
+	@grep -q 'tolerations:' $(BROKER_RENDER)
+	@grep -q 'affinity:' $(BROKER_RENDER)
+	@grep -q 'fsGroupChangePolicy: OnRootMismatch' $(BROKER_RENDER)
+	$(HELM) template sagax-agent deploy/helm/sagax-agent \
+	  --set broker.url=https://broker.example.com:8443 \
+	  --set cluster.name=a --set cluster.uid=uid-a \
+	  --set cluster.apiServer=https://192.0.2.10:6443 \
+	  --set tls.ca=dummy --set tls.cert=dummy --set tls.key=dummy \
+	  --set nodeSelector.disktype=ssd \
+	  --set 'tolerations[0].key=node-role.kubernetes.io/control-plane' \
+	  --set 'tolerations[0].operator=Exists' \
+	  --set 'tolerations[0].effect=NoSchedule' \
+	  --set 'affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchExpressions[0].key=kubernetes.io/os' \
+	  --set 'affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchExpressions[0].operator=In' \
+	  --set 'affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchExpressions[0].values[0]=linux' \
+	  > $(AGENT_RENDER)
+	@grep -q 'nodeSelector:' $(AGENT_RENDER)
+	@grep -q 'tolerations:' $(AGENT_RENDER)
+	@grep -q 'affinity:' $(AGENT_RENDER)
+	@grep -q 'automountServiceAccountToken: true' $(AGENT_RENDER)
+	$(HELM) template sagax-agent deploy/helm/sagax-agent \
+	  --set broker.url=https://broker.example.com:8443 \
+	  --set cluster.name=a --set cluster.uid=uid-a \
+	  --set credentials.mode=file --set credentials.kubeconfig=dummy \
+	  --set tls.ca=dummy --set tls.cert=dummy --set tls.key=dummy \
+	  > $(AGENT_RENDER)
+	@grep -q 'automountServiceAccountToken: false' $(AGENT_RENDER)
+	@! $(HELM) template sagax-agent deploy/helm/sagax-agent \
+	  --set broker.url=https://broker.example.com:8443 \
+	  --set cluster.name=a --set cluster.uid=uid-a \
+	  --set credentials.mode=file --set credentials.kubeconfig=dummy \
+	  --set credentials.kubeconfigExistingSecret=existing \
+	  --set tls.ca=dummy --set tls.cert=dummy --set tls.key=dummy > /dev/null 2>&1
+	@! $(HELM) template sagax-agent deploy/helm/sagax-agent \
+	  --set broker.url=https://broker.example.com:8443 \
+	  --set cluster.name=a --set cluster.uid=uid-a \
+	  --set credentials.mode=file \
+	  --set credentials.kubeconfig='server: https://kubernetes.default.svc' \
+	  --set tls.ca=dummy --set tls.cert=dummy --set tls.key=dummy > /dev/null 2>&1
+	@echo "helm-test: PASS"

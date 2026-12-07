@@ -51,12 +51,20 @@ CA 必须与签发 `agent.crt`、`cli.crt` 客户端证书的 CA 相同。
 还需要在 SAN 中包含 `<fullname>.<namespace>.svc` 和
 `<fullname>.<namespace>.svc.cluster.local`。
 
+`service.loadBalancerIP` 在 Kubernetes 1.24+ 已废弃，但多数云厂商仍支持。
+如果云厂商支持，优先使用 load balancer class 或证书中的主机名。
+
 ### 状态持久化
 
 `persistence.enabled=true` 会创建一个挂载到 `/state` 的 PVC，并传入
 `--state-file /state/state.json`。状态文件包含集群凭据，请使用加密、
 受控的 StorageClass。不开启持久化时，注册表仅保存在内存中，重启后由
 Agent 心跳重建。
+
+Chart 会设置 `fsGroup` 和 `fsGroupChangePolicy: OnRootMismatch`，让非 root
+的 Broker 可以写入状态卷。如果 StorageClass 不支持 `fsGroup`（部分
+NFS/CSI 驱动），状态文件可能不可写；请先用实际 StorageClass 验证，或使用
+属主正确的已有 PVC。
 
 ### 探针
 
@@ -77,15 +85,15 @@ Chart 使用针对容器端口的 `tcpSocket` 探针。
 | `podAnnotations` | map | `{}` | 额外 Pod 注解 |
 | `podLabels` | map | `{}` | 额外 Pod 标签 |
 | `serviceAccount.create` | bool | `true` | 是否创建 ServiceAccount |
-| `serviceAccount.name` | string | `""` | ServiceAccount 名称；默认取 release 名称 |
+| `serviceAccount.name` | string | `""` | ServiceAccount 名称；默认取 chart fullname |
 | `serviceAccount.annotations` | map | `{}` | ServiceAccount 注解 |
-| `podSecurityContext` | map | 非 root，`65534:65534` | Pod 安全上下文 |
+| `podSecurityContext` | map | 非 root，`65534:65534`，`fsGroupChangePolicy: OnRootMismatch` | Pod 安全上下文 |
 | `securityContext` | map | 丢弃 `ALL`、只读根文件系统 | 容器安全上下文 |
 | `service.type` | string | `ClusterIP` | `ClusterIP`、`NodePort` 或 `LoadBalancer` |
 | `service.port` | int | `8443` | Service 端口 |
 | `service.nodePort` | int | `null` | `service.type=NodePort` 时的节点端口 |
 | `service.clusterIP` | string | `""` | 固定 ClusterIP |
-| `service.loadBalancerIP` | string | `""` | 负载均衡 IP |
+| `service.loadBalancerIP` | string | `""` | 负载均衡 IP（Kubernetes 1.24+ 已废弃，多数云厂商仍支持） |
 | `service.loadBalancerSourceRanges` | list | `[]` | 负载均衡来源范围 |
 | `service.externalTrafficPolicy` | string | `""` | `Cluster` 或 `Local` |
 | `service.annotations` | map | `{}` | Service 注解 |

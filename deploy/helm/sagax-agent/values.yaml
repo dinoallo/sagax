@@ -28,6 +28,9 @@ serviceAccount:
   # Must stay true in tokenrequest mode so the agent can call the TokenRequest
   # API with its own projected token.
   automount: true
+  # In file mode the agent does not call the Kubernetes API. Defaults to false
+  # so no service account token is mounted. Set true if you need one.
+  automountFileMode: false
 
 podSecurityContext:
   runAsNonRoot: true
@@ -73,7 +76,8 @@ credentials:
   mode: tokenrequest
 
   # file mode: inline kubeconfig, or an existing Secret with a "kubeconfig"
-  # key. The agent rewrites the API server to cluster.apiServer when set.
+  # key. The two are mutually exclusive. The agent rewrites the API server to
+  # cluster.apiServer when set.
   kubeconfig: ""
   kubeconfigExistingSecret: ""
 
@@ -83,6 +87,8 @@ credentials:
   # ClusterRole bound to the credential ServiceAccount.
   clusterRole: cluster-admin
   # Namespace of the credential ServiceAccount. Defaults to the release namespace.
+  # The agent ServiceAccount is always referenced in the release namespace; if
+  # serviceAccount.create=false, that ServiceAccount must exist there.
   tokenNamespace: ""
   tokenExpiration: 1h
   # Defaults to half of tokenExpiration.

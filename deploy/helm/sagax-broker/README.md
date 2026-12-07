@@ -54,6 +54,10 @@ certificate SANs. For in-cluster access, include
 `<fullname>.<namespace>.svc` and `<fullname>.<namespace>.svc.cluster.local`
 in the SANs as well.
 
+`service.loadBalancerIP` is deprecated in Kubernetes 1.24+ but still supported
+by many cloud providers. Prefer a load balancer class or a hostname in the
+certificate when your provider supports it.
+
 ### State persistence
 
 `persistence.enabled=true` creates a PVC mounted at `/state` and passes
@@ -61,6 +65,12 @@ in the SANs as well.
 use an encrypted, access-controlled storage class. Without persistence the
 registry is kept in memory only and is rebuilt from agent heartbeats after a
 restart.
+
+The chart sets `fsGroup` and `fsGroupChangePolicy: OnRootMismatch` so the
+non-root broker can write to the state volume. On storage classes that do not
+support `fsGroup` (some NFS/CSI drivers), the state file may not be writable;
+verify with your storage class or use an existing claim with the correct
+ownership.
 
 ### Probes
 
@@ -82,15 +92,15 @@ container port instead.
 | `podAnnotations` | map | `{}` | Extra pod annotations |
 | `podLabels` | map | `{}` | Extra pod labels |
 | `serviceAccount.create` | bool | `true` | Create a ServiceAccount |
-| `serviceAccount.name` | string | `""` | ServiceAccount name; defaults to the release name |
+| `serviceAccount.name` | string | `""` | ServiceAccount name; defaults to the chart fullname |
 | `serviceAccount.annotations` | map | `{}` | ServiceAccount annotations |
-| `podSecurityContext` | map | non-root, `65534:65534` | Pod security context |
+| `podSecurityContext` | map | non-root, `65534:65534`, `fsGroupChangePolicy: OnRootMismatch` | Pod security context |
 | `securityContext` | map | drop `ALL`, read-only root FS | Container security context |
 | `service.type` | string | `ClusterIP` | `ClusterIP`, `NodePort` or `LoadBalancer` |
 | `service.port` | int | `8443` | Service port |
 | `service.nodePort` | int | `null` | NodePort when `service.type=NodePort` |
 | `service.clusterIP` | string | `""` | Fixed ClusterIP |
-| `service.loadBalancerIP` | string | `""` | Load balancer IP |
+| `service.loadBalancerIP` | string | `""` | Load balancer IP (deprecated in Kubernetes 1.24+, still supported by many providers) |
 | `service.loadBalancerSourceRanges` | list | `[]` | Load balancer source ranges |
 | `service.externalTrafficPolicy` | string | `""` | `Cluster` or `Local` |
 | `service.annotations` | map | `{}` | Service annotations |

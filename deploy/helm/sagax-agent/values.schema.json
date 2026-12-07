@@ -24,7 +24,8 @@
         "create": { "type": "boolean" },
         "name": { "type": "string" },
         "annotations": { "type": "object" },
-        "automount": { "type": "boolean" }
+        "automount": { "type": "boolean" },
+        "automountFileMode": { "type": "boolean" }
       }
     },
     "podSecurityContext": { "type": "object" },
