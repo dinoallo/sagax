@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Generate a private CA, a broker server certificate, and client certificates
+# for sagax-agent and the sagax CLI.
+set -euo pipefail
+
+OUT_DIR=${1:-deploy/certs/out}
+BROKER_IP=${BROKER_IP:-192.168.128.103}
+BROKER_DNS=${BROKER_DNS:-broker.sagax.local}
+DAYS=${DAYS:-3650}
+
+umask 077
+mkdir -p "$OUT_DIR"
+cd "$OUT_DIR"
+
+echo "Generating certificates in $OUT_DIR"
+echo "  Broker IP:  $BROKER_IP"
+echo "  Broker DNS: $BROKER_DNS"
+
+# Root CA
+openssl ecparam -name prime256v1 -genkey -noout -out ca.key
+openssl req -new -x509 -days "$DAYS" -sha256 \
+  -key ca.key \
+  -out ca.crt \
+  -subj "/CN=Sagax Test CA" \
+  -addext "basicConstraints=critical,CA:TRUE" \
+  -addext "keyUsage=critical,keyCertSign,cRLSign"
+
+# Broker server certificate with SANs. Go requires the SAN to contain the
+# address used by clients.
+cat > broker.ext <<EOF
+basicConstraints=CA:FALSE
+keyUsage=critical,digitalSignature
+extendedKeyUsage=serverAuth
+subjectAltName=DNS:localhost,DNS:${BROKER_DNS},IP:127.0.0.1,IP:::1,IP:${BROKER_IP}
+EOF
+openssl ecparam -name prime256v1 -genkey -noout -out broker.key
+openssl req -new -key broker.key -out broker.csr -subj "/CN=sagax-broker"
+openssl x509 -req -days "$DAYS" -sha256 \
+  -in broker.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
+  -out broker.crt -extfile broker.ext
+
+# Agent client certificate
+cat > agent.ext <<EOF
+basicConstraints=CA:FALSE
+keyUsage=critical,digitalSignature
+extendedKeyUsage=clientAuth
+EOF
+openssl ecparam -name prime256v1 -genkey -noout -out agent.key
+openssl req -new -key agent.key -out agent.csr -subj "/CN=sagax-agent"
+openssl x509 -req -days "$DAYS" -sha256 \
+  -in agent.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
+  -out agent.crt -extfile agent.ext
+
+# CLI client certificate
+openssl ecparam -name prime256v1 -genkey -noout -out cli.key
+openssl req -new -key cli.key -out cli.csr -subj "/CN=sagax-cli"
+openssl x509 -req -days "$DAYS" -sha256 \
+  -in cli.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
+  -out cli.crt -extfile agent.ext
+
+chmod 600 ca.key broker.key agent.key cli.key
+chmod 644 ca.crt broker.crt agent.crt cli.crt
+rm -f broker.csr agent.csr cli.csr broker.ext agent.ext ca.srl
+
+echo "Generated:"
+ls -l ca.crt broker.crt agent.crt cli.crt ca.key broker.key agent.key cli.key

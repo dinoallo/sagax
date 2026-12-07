@@ -32,3 +32,8 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# Sagax build and runtime artifacts (may contain private keys or credentials)
+bin/
+deploy/certs/out/
+deploy/runtime/

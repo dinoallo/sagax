@@ -1,0 +1,468 @@
+// Package cli implements the AI-friendly sagax command line.
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"sort"
+	"strings"
+	"syscall"
+	"text/tabwriter"
+	"time"
+
+	"github.com/sagax/sagax/internal/api"
+	brokerclient "github.com/sagax/sagax/internal/client"
+	"github.com/sagax/sagax/internal/skill"
+	"github.com/sagax/sagax/internal/version"
+)
+
+// Deterministic exit codes. Keep these stable; Codex and other agents rely on
+// them for circuit-breaking.
+const (
+	ExitSuccess            = 0
+	ExitGeneral            = 1
+	ExitClusterNotFound    = 2
+	ExitClusterUnavailable = 3
+)
+
+// Options are the global connection options, configurable by flag or env.
+type Options struct {
+	BrokerURL  string
+	CAFile     string
+	CertFile   string
+	KeyFile    string
+	ServerName string
+	Timeout    time.Duration
+}
+
+// Run executes the CLI and returns a deterministic exit code.
+func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	opts := &Options{}
+	root := flag.NewFlagSet("sagax", flag.ContinueOnError)
+	root.SetOutput(stderr)
+	root.Usage = func() { printUsage(stderr) }
+	showVersion := root.Bool("version", false, "print version and exit")
+	showVersionShort := root.Bool("v", false, "print version and exit")
+	addGlobalFlags(root, opts)
+	if err := root.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return ExitSuccess
+		}
+		return ExitGeneral
+	}
+	if *showVersion || *showVersionShort {
+		fmt.Fprintf(stdout, "sagax %s\n", version.Version)
+		return ExitSuccess
+	}
+	if root.NArg() == 0 {
+		printUsage(stderr)
+		return ExitGeneral
+	}
+	cmd := root.Arg(0)
+	rest := root.Args()[1:]
+	switch cmd {
+	case "ls", "discover":
+		return runList(ctx, opts, rest, stdout, stderr)
+	case "use":
+		return runUse(ctx, opts, rest, stdout, stderr)
+	case "exec":
+		return runExec(ctx, opts, rest, stdout, stderr)
+	case "skill":
+		return runSkill(rest, stdout, stderr)
+	case "instructions":
+		return runInstructions(rest, stdout, stderr)
+	case "version", "--version", "-v":
+		fmt.Fprintf(stdout, "sagax %s\n", version.Version)
+		return ExitSuccess
+	case "help", "--help", "-h":
+		printUsage(stdout)
+		return ExitSuccess
+	default:
+		fmt.Fprintf(stderr, "sagax: unknown command %q\n", cmd)
+		printUsage(stderr)
+		return ExitGeneral
+	}
+}
+
+func addGlobalFlags(fs *flag.FlagSet, opts *Options) {
+	fs.StringVar(&opts.BrokerURL, "broker-url", envString("SAGAX_BROKER_URL", ""), "sagaxd base URL (SAGAX_BROKER_URL)")
+	fs.StringVar(&opts.CAFile, "ca", envString("SAGAX_CA_FILE", ""), "CA bundle (SAGAX_CA_FILE)")
+	fs.StringVar(&opts.CertFile, "cert", envString("SAGAX_CERT_FILE", ""), "client certificate (SAGAX_CERT_FILE)")
+	fs.StringVar(&opts.KeyFile, "key", envString("SAGAX_KEY_FILE", ""), "client key (SAGAX_KEY_FILE)")
+	fs.StringVar(&opts.ServerName, "server-name", envString("SAGAX_TLS_SERVER_NAME", ""), "TLS server name override (SAGAX_TLS_SERVER_NAME)")
+	fs.DurationVar(&opts.Timeout, "timeout", envDuration("SAGAX_TIMEOUT", 10*time.Second), "request timeout (SAGAX_TIMEOUT)")
+}
+
+func newFlagSet(name string, opts *Options, stderr io.Writer) *flag.FlagSet {
+	// Registering a flag resets its destination to the default value. Preserve
+	// values already parsed by the root command so global flags can appear
+	// either before or after the subcommand.
+	saved := *opts
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	addGlobalFlags(fs, opts)
+	*opts = saved
+	return fs
+}
+
+func runList(ctx context.Context, opts *Options, args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("ls", opts, stderr)
+	jsonOut := fs.Bool("json", false, "emit compact JSON")
+	fs.Usage = func() { printCommandUsage(stderr, "ls", "sagax ls [--json]") }
+	if err := fs.Parse(args); err != nil {
+		return ExitGeneral
+	}
+	if fs.NArg() != 0 {
+		printCommandUsage(stderr, "ls", "sagax ls [--json]")
+		return ExitGeneral
+	}
+	c, err := newClient(opts)
+	if err != nil {
+		printLocalError(stderr, err)
+		return ExitGeneral
+	}
+	clusters, err := c.List(ctx)
+	if err != nil {
+		printAPIError(stdout, stderr, err)
+		return exitCodeFor(err)
+	}
+	if *jsonOut || !isTerminal(stdout) {
+		writeCompactJSON(stdout, clusters)
+		return ExitSuccess
+	}
+	printClusterTable(stdout, clusters)
+	return ExitSuccess
+}
+
+func runUse(ctx context.Context, opts *Options, args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("use", opts, stderr)
+	printPath := fs.Bool("print-path", false, "print only the kubeconfig path")
+	ttl := fs.Duration("ttl", envDuration("SAGAX_CACHE_TTL", 5*time.Minute), "reuse an unchanged cached kubeconfig for this long")
+	fs.Usage = func() { printCommandUsage(stderr, "use", "sagax use <cluster> [--print-path]") }
+	cluster, err := parseClusterCommand(fs, args)
+	if err != nil {
+		printCommandUsage(stderr, "use", "sagax use <cluster> [--print-path]")
+		return ExitGeneral
+	}
+	c, err := newClient(opts)
+	if err != nil {
+		printLocalError(stderr, err)
+		return ExitGeneral
+	}
+	creds, err := c.Credentials(ctx, cluster)
+	if err != nil {
+		printAPIError(stdout, stderr, err)
+		return exitCodeFor(err)
+	}
+	path, err := writeSessionKubeconfig(cluster, creds, *ttl, stdout)
+	if err != nil {
+		printLocalError(stderr, err)
+		return ExitGeneral
+	}
+	fmt.Fprintln(stdout, path)
+	if !*printPath {
+		fmt.Fprintf(stderr, "sagax: cluster %q is healthy (uid=%s)\n", cluster, creds.ClusterUID)
+		fmt.Fprintf(stderr, "sagax: KUBECONFIG=%s\n", path)
+	}
+	return ExitSuccess
+}
+
+// parseClusterCommand accepts both "use a --print-path" and
+// "use --print-path a". Go's flag package stops at the first non-flag, so the
+// positional-first form needs explicit handling.
+func parseClusterCommand(fs *flag.FlagSet, args []string) (string, error) {
+	if len(args) == 0 {
+		return "", fmt.Errorf("cluster is required")
+	}
+	if !strings.HasPrefix(args[0], "-") {
+		cluster := args[0]
+		if err := fs.Parse(args[1:]); err != nil {
+			return "", err
+		}
+		if fs.NArg() != 0 {
+			return "", fmt.Errorf("unexpected arguments: %v", fs.Args())
+		}
+		return cluster, nil
+	}
+	if err := fs.Parse(args); err != nil {
+		return "", err
+	}
+	if fs.NArg() != 1 {
+		return "", fmt.Errorf("exactly one cluster is required")
+	}
+	return fs.Arg(0), nil
+}
+
+func runExec(ctx context.Context, opts *Options, args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("exec", opts, stderr)
+	fs.Usage = func() { printCommandUsage(stderr, "exec", "sagax exec <cluster> -- <command> [args...]") }
+	if err := fs.Parse(args); err != nil {
+		return ExitGeneral
+	}
+	rest := fs.Args()
+	if len(rest) < 3 || rest[1] != "--" {
+		printCommandUsage(stderr, "exec", "sagax exec <cluster> -- <command> [args...]")
+		return ExitGeneral
+	}
+	cluster := rest[0]
+	cmdArgs := rest[2:]
+	c, err := newClient(opts)
+	if err != nil {
+		printLocalError(stderr, err)
+		return ExitGeneral
+	}
+	creds, err := c.Credentials(ctx, cluster)
+	if err != nil {
+		printAPIError(stdout, stderr, err)
+		return exitCodeFor(err)
+	}
+	path, err := writeSessionKubeconfig(cluster, creds, envDuration("SAGAX_CACHE_TTL", 5*time.Minute), stdout)
+	if err != nil {
+		printLocalError(stderr, err)
+		return ExitGeneral
+	}
+	cmd := exec.Command(cmdArgs[0], cmdArgs[1:]...)
+	cmd.Env = append(filteredEnv(), "KUBECONFIG="+path, "SAGAX_CLUSTER="+cluster)
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	if err := cmd.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			if code := exitErr.ExitCode(); code >= 0 {
+				return code
+			}
+			if ws, ok := exitErr.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+				return 128 + int(ws.Signal())
+			}
+			return ExitGeneral
+		}
+		fmt.Fprintf(stderr, "sagax: failed to run %q: %v\n", cmdArgs[0], err)
+		return ExitGeneral
+	}
+	return ExitSuccess
+}
+
+func runSkill(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		printCommandUsage(stderr, "skill", "sagax skill install [--scope user|project] | sagax skill print")
+		return ExitGeneral
+	}
+	switch args[0] {
+	case "install":
+		fs := flag.NewFlagSet("skill install", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		scope := fs.String("scope", "project", "install into the current project or the user's ~/.codex")
+		fs.Usage = func() { printCommandUsage(stderr, "skill install", "sagax skill install [--scope user|project]") }
+		if err := fs.Parse(args[1:]); err != nil {
+			return ExitGeneral
+		}
+		if fs.NArg() != 0 {
+			printCommandUsage(stderr, "skill install", "sagax skill install [--scope user|project]")
+			return ExitGeneral
+		}
+		path, err := installSkill(*scope)
+		if err != nil {
+			printLocalError(stderr, err)
+			return ExitGeneral
+		}
+		fmt.Fprintln(stdout, path)
+		return ExitSuccess
+	case "print":
+		if len(args) != 1 {
+			printCommandUsage(stderr, "skill print", "sagax skill print")
+			return ExitGeneral
+		}
+		_, _ = io.WriteString(stdout, skill.SkillMD)
+		return ExitSuccess
+	default:
+		fmt.Fprintf(stderr, "sagax: unknown skill command %q\n", args[0])
+		printCommandUsage(stderr, "skill", "sagax skill install [--scope user|project] | sagax skill print")
+		return ExitGeneral
+	}
+}
+
+func runInstructions(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("instructions", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	scope := fs.String("scope", "project", "write target: project or user")
+	write := fs.Bool("write", false, "write the contract to AGENTS.md instead of printing it")
+	fs.Usage = func() {
+		printCommandUsage(stderr, "instructions", "sagax instructions [--scope user|project] [--write]")
+	}
+	if err := fs.Parse(args); err != nil {
+		return ExitGeneral
+	}
+	if fs.NArg() != 0 {
+		printCommandUsage(stderr, "instructions", "sagax instructions [--scope user|project] [--write]")
+		return ExitGeneral
+	}
+	if !*write {
+		_, _ = io.WriteString(stdout, skill.AgentsMD)
+		return ExitSuccess
+	}
+	path, err := writeInstructions(*scope)
+	if err != nil {
+		printLocalError(stderr, err)
+		return ExitGeneral
+	}
+	fmt.Fprintln(stdout, path)
+	return ExitSuccess
+}
+
+func newClient(opts *Options) (*brokerclient.Client, error) {
+	return brokerclient.New(brokerclient.Config{
+		BaseURL:    opts.BrokerURL,
+		CAFile:     opts.CAFile,
+		CertFile:   opts.CertFile,
+		KeyFile:    opts.KeyFile,
+		ServerName: opts.ServerName,
+		Timeout:    opts.Timeout,
+	})
+}
+
+func printClusterTable(w io.Writer, clusters []api.Cluster) {
+	if len(clusters) == 0 {
+		fmt.Fprintln(w, "No clusters registered.")
+		return
+	}
+	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "NAME\tUID\tSTATUS\tLAST_SEEN\tAPI_SERVER\tNAMESPACE\tLABELS\tSUMMARY")
+	for _, c := range clusters {
+		labels := make([]string, 0, len(c.Labels))
+		for k, v := range c.Labels {
+			labels = append(labels, k+"="+v)
+		}
+		sort.Strings(labels)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			c.ClusterName, c.ClusterUID, c.Status, age(c.LastSeenAt), c.APIServer, c.Namespace, strings.Join(labels, ","), c.Summary)
+	}
+	_ = tw.Flush()
+}
+
+func age(t time.Time) string {
+	d := time.Since(t)
+	if d < time.Second {
+		return "now"
+	}
+	return d.Truncate(time.Second).String() + " ago"
+}
+
+func isTerminal(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return info.Mode()&os.ModeCharDevice != 0
+}
+
+func writeCompactJSON(w io.Writer, v any) {
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(v)
+}
+
+func printAPIError(stdout, stderr io.Writer, err error) {
+	e := api.Error{Error: "broker_unreachable", Message: err.Error(), HealthyClusters: []string{}}
+	var ae *brokerclient.APIError
+	if errors.As(err, &ae) {
+		e = api.Error{
+			Error:           ae.Code,
+			ClusterName:     ae.ClusterName,
+			Status:          ae.Status,
+			LastSeenAt:      ae.LastSeenAt,
+			Message:         ae.Message,
+			HealthyClusters: ae.HealthyClusters,
+		}
+		if e.Error == "" {
+			e.Error = "broker_error"
+		}
+	}
+	if e.HealthyClusters == nil {
+		e.HealthyClusters = []string{}
+	}
+	writeCompactJSON(stdout, e)
+	fmt.Fprintf(stderr, "sagax: %s\n", e.Message)
+	if e.LastSeenAt != nil {
+		fmt.Fprintf(stderr, "sagax: last_seen_at=%s\n", e.LastSeenAt.Format(time.RFC3339))
+	}
+	if len(e.HealthyClusters) > 0 {
+		fmt.Fprintf(stderr, "sagax: healthy clusters: %s\n", strings.Join(e.HealthyClusters, ", "))
+	}
+}
+
+func printLocalError(stderr io.Writer, err error) {
+	fmt.Fprintf(stderr, "sagax: %v\n", err)
+}
+
+func exitCodeFor(err error) int {
+	var ae *brokerclient.APIError
+	if errors.As(err, &ae) {
+		switch ae.StatusCode {
+		case http.StatusNotFound:
+			return ExitClusterNotFound
+		case http.StatusConflict:
+			return ExitClusterUnavailable
+		default:
+			return ExitGeneral
+		}
+	}
+	return ExitGeneral
+}
+
+func printUsage(w io.Writer) {
+	fmt.Fprint(w, `Usage: sagax <command> [flags]
+
+Commands:
+  ls [--json]                     List registered clusters and live status
+  discover [--json]               Alias for ls
+  use <cluster> [--print-path]    Write a session-scoped kubeconfig
+  exec <cluster> -- <cmd...>      Run a command with KUBECONFIG injected
+  skill install [--scope user|project]
+                                  Install the embedded SKILL.md
+  skill print                     Print the embedded SKILL.md
+  instructions [--scope user|project] [--write]
+                                  Print or write the AGENTS.md contract
+  version                         Print the version
+
+Global flags (also available as SAGAX_* environment variables):
+  --broker-url    SAGAX_BROKER_URL
+  --ca            SAGAX_CA_FILE
+  --cert          SAGAX_CERT_FILE
+  --key           SAGAX_KEY_FILE
+  --server-name   SAGAX_TLS_SERVER_NAME
+  --timeout       SAGAX_TIMEOUT
+`)
+}
+
+func printCommandUsage(w io.Writer, name, line string) {
+	fmt.Fprintf(w, "Usage: %s\n", line)
+	_ = name
+}
+
+func envString(key, def string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return def
+}
+
+func envDuration(key string, def time.Duration) time.Duration {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		if d, err := time.ParseDuration(v); err == nil {
+			return d
+		}
+	}
+	return def
+}

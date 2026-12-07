@@ -1,0 +1,128 @@
+---
+name: sagax
+description: Discover healthy Kubernetes clusters through the sagax credential broker and run kubectl with session-isolated KUBECONFIG files. Use for any Kubernetes deployment, verification, or debugging task when sagax is available.
+---
+
+# Sagax Kubernetes Environment Skill
+
+Sagax is a credential broker for multiple test Kubernetes clusters. Agents in
+each cluster report heartbeats and a `cluster-admin` kubeconfig to the broker.
+The `sagax` CLI discovers healthy clusters and writes a per-session temporary
+`KUBECONFIG`; it never reads or writes `~/.kube/config`.
+
+## When to use
+
+Use this skill for any task that touches Kubernetes, including `kubectl`,
+Helm, Kustomize, or cluster verification. Run discovery first even when the
+user names a cluster, because the named cluster may be stale or offline.
+
+## Command contract
+
+```bash
+# Discover every registered cluster. In a non-TTY pipe this is compact JSON.
+sagax ls --json
+
+# Equivalent alias.
+sagax discover --json
+
+# Write a session-scoped kubeconfig and print only its path.
+sagax use <cluster> --print-path
+
+# Run one command with KUBECONFIG injected automatically (preferred).
+sagax exec <cluster> -- kubectl get nodes
+
+# Keep the same isolated file for several commands in one shell.
+export KUBECONFIG="$(sagax use <cluster> --print-path)"
+kubectl get pods -A
+
+# Inspect the embedded skill and Codex rules.
+sagax skill print
+sagax instructions
+```
+
+Standard output is machine-readable: JSON for `ls`, a file path for `use
+--print-path`, embedded text for `skill print`/`instructions`, or the child's
+output for `exec`. Human-readable diagnostics go to stderr. Do not parse stderr
+for machine state.
+
+## Mandatory workflow
+
+1. **Discover first.** Run `sagax ls --json` before any Kubernetes operation.
+   Read `status`, `labels`, `summary`, `namespace`, and `capabilities` from
+   each record.
+2. **Select a healthy cluster.** Only `status == "healthy"` is usable. If the
+   user did not name a cluster, choose a healthy cluster whose `labels` and
+   `summary` match the task.
+3. **Circuit-break on unavailable clusters.** If `sagax use` or `sagax exec`
+   exits with code `3`, the cluster is `stale` or `offline`. Stop immediately;
+   do not retry. Tell the user that the cluster may be destroyed or
+   network-isolated, include `last_seen_at`, and list `healthy_clusters` from
+   the JSON error.
+4. **Isolate every session.** Use `sagax exec` for one-off commands. For
+   several commands, export `KUBECONFIG` from `sagax use --print-path` in that
+   shell only. Never edit `~/.kube/config` and never copy credentials into the
+   repository or a worktree.
+5. **Clean up only what you created.** Do not delete broker state or agent
+   deployments unless the task explicitly asks for it.
+
+## Exit codes
+
+| Code | Meaning | Action |
+|------|---------|--------|
+| 0 | Success (cluster healthy, credentials ready, or subcommand succeeded) | Continue. |
+| 1 | General runtime error (invalid arguments, mTLS/network failure, broker error, local failure) | Inspect stderr; check certificates and broker connectivity. |
+| 2 | Target cluster not found (HTTP 404) | Read `healthy_clusters` from the error JSON and check the name. |
+| 3 | Target cluster unavailable (`stale` / `offline`, HTTP 409) | Circuit-break. Do not retry. Report `last_seen_at` and `healthy_clusters`. |
+
+`sagax exec` passes through the child process exit code. A child that returns
+`3` is not necessarily a sagax circuit-break; inspect stderr for the `sagax:`
+prefix.
+
+## Status and errors
+
+A discovery record looks like:
+
+```json
+{
+  "cluster_name": "a",
+  "cluster_uid": "uid-a-001",
+  "status": "healthy",
+  "status_reason": "last heartbeat 2s ago (healthy threshold 60s)",
+  "last_seen_at": "2026-12-06T20:05:00Z",
+  "api_server": "https://10.20.0.10:6443",
+  "namespace": "default",
+  "labels": {"env": "e2e", "arch": "amd64"},
+  "summary": "General E2E cluster with multi-node and network policy support",
+  "capabilities": ["k8s-admin"]
+}
+```
+
+An unavailable cluster returns JSON on stdout with an actionable error:
+
+```json
+{
+  "error": "cluster_unavailable",
+  "cluster_name": "a",
+  "status": "stale",
+  "last_seen_at": "2026-12-06T19:58:00Z",
+  "message": "cluster heartbeat stale; cluster may be destroyed or network-isolated",
+  "healthy_clusters": ["b"]
+}
+```
+
+A missing cluster returns `cluster_not_found` with `healthy_clusters`. Use the
+healthy list to suggest a replacement instead of retrying the failed cluster.
+
+## Safety rules
+
+- Never read, write, merge, or back up `~/.kube/config`.
+- Never write credentials under the repository or a worktree. The temporary
+  path lives under `/tmp/sagax-<session>-<cluster>/kubeconfig` with mode
+  `0600`.
+- Do not print kubeconfig contents to the user or to logs.
+- Do not run `kubectl config` against the global config. Session-local
+  `kubectl config set-context` is safe only when `KUBECONFIG` points at the
+  sagax temporary file.
+- If `sagax` is not configured, report the missing `SAGAX_BROKER_URL`,
+  `SAGAX_CA_FILE`, `SAGAX_CERT_FILE`, and `SAGAX_KEY_FILE` instead of guessing
+  API server addresses.

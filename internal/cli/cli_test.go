@@ -1,0 +1,301 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"log"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sagax/sagax/internal/api"
+	"github.com/sagax/sagax/internal/broker"
+	brokerclient "github.com/sagax/sagax/internal/client"
+	"github.com/sagax/sagax/internal/skill"
+	"github.com/sagax/sagax/internal/testutil"
+)
+
+func TestWriteSessionKubeconfigIsolation(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	creds := &api.Credentials{
+		ClusterName: "a",
+		ClusterUID:  "uid-a",
+		APIServer:   "https://192.0.2.10:6443",
+		Kubeconfig:  "apiVersion: v1\nkind: Config\n",
+	}
+	t.Setenv("SAGAX_SESSION_ID", "session-one")
+	p1, err := writeSessionKubeconfig("a", creds, 0, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SAGAX_SESSION_ID", "session-two")
+	p2, err := writeSessionKubeconfig("a", creds, 0, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p1 == p2 {
+		t.Fatalf("sessions must have independent paths, both %s", p1)
+	}
+	if filepath.Dir(p1) == filepath.Dir(p2) {
+		t.Fatalf("sessions must have independent directories")
+	}
+	info, err := os.Stat(p1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("kubeconfig mode is %o, want 600", info.Mode().Perm())
+	}
+	dirInfo, err := os.Stat(filepath.Dir(p1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dirInfo.Mode().Perm() != 0o700 {
+		t.Fatalf("session dir mode is %o, want 700", dirInfo.Mode().Perm())
+	}
+	if strings.Contains(p1, ".kube") {
+		t.Fatalf("session path must not touch ~/.kube: %s", p1)
+	}
+}
+
+func TestSkillAndInstructionsCommands(t *testing.T) {
+	project := t.TempDir()
+	oldWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(project); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chdir(oldWD)
+
+	var stdout, stderr bytes.Buffer
+	if code := Run(context.Background(), []string{"skill", "print"}, &stdout, &stderr); code != ExitSuccess {
+		t.Fatalf("skill print exit %d: %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Sagax Kubernetes Environment Skill") {
+		t.Fatalf("skill print did not include skill content")
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run(context.Background(), []string{"skill", "install", "--scope", "project"}, &stdout, &stderr); code != ExitSuccess {
+		t.Fatalf("skill install exit %d: %s", code, stderr.String())
+	}
+	path := strings.TrimSpace(stdout.String())
+	if path != filepath.Join(project, ".agents", "skills", "sagax", "SKILL.md") {
+		t.Fatalf("unexpected skill path %q", path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != skill.SkillMD {
+		t.Fatalf("installed skill does not match embedded content")
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run(context.Background(), []string{"instructions", "--scope", "project"}, &stdout, &stderr); code != ExitSuccess {
+		t.Fatalf("instructions exit %d: %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Never depend on global configuration") {
+		t.Fatalf("instructions did not print the contract")
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run(context.Background(), []string{"instructions", "--scope", "project", "--write"}, &stdout, &stderr); code != ExitSuccess {
+		t.Fatalf("instructions write exit %d: %s", code, stderr.String())
+	}
+	if _, err := os.Stat(filepath.Join(project, "AGENTS.md")); err != nil {
+		t.Fatalf("AGENTS.md not written: %v", err)
+	}
+}
+
+func TestUseAgainstBroker(t *testing.T) {
+	dir := t.TempDir()
+	bundle, err := testutil.Generate(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := broker.New(broker.Config{
+		CAFile:        bundle.CAFile,
+		CertFile:      bundle.BrokerCertFile,
+		KeyFile:       bundle.BrokerKeyFile,
+		StaleAfter:    time.Second,
+		OfflineAfter:  2 * time.Second,
+		SweepInterval: 100 * time.Millisecond,
+		Logger:        log.New(io.Discard, "", 0),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go srv.Serve(ln)
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+	}()
+
+	client, err := newClient(&Options{
+		BrokerURL: "https://" + ln.Addr().String(),
+		CAFile:    bundle.CAFile,
+		CertFile:  bundle.ClientCertFile,
+		KeyFile:   bundle.ClientKeyFile,
+		Timeout:   time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Heartbeat(context.Background(), api.HeartbeatRequest{
+		ClusterName: "a", ClusterUID: "uid-a", APIServer: "https://192.0.2.10:6443", Kubeconfig: "apiVersion: v1\nkind: Config\n",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	t.Setenv("SAGAX_SESSION_ID", "cli-test")
+	var stdout, stderr bytes.Buffer
+	code := Run(context.Background(), []string{
+		"--broker-url", "https://" + ln.Addr().String(),
+		"--ca", bundle.CAFile,
+		"--cert", bundle.ClientCertFile,
+		"--key", bundle.ClientKeyFile,
+		"use", "a", "--print-path", "--ttl", "0",
+	}, &stdout, &stderr)
+	if code != ExitSuccess {
+		t.Fatalf("use exit %d: %s", code, stderr.String())
+	}
+	path := strings.TrimSpace(stdout.String())
+	if path == "" {
+		t.Fatalf("use printed no path")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "kind: Config") {
+		t.Fatalf("unexpected kubeconfig: %s", data)
+	}
+
+	// A second call with the same session and a valid TTL reuses the file.
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(10 * time.Millisecond)
+	stdout.Reset()
+	code = Run(context.Background(), []string{
+		"--broker-url", "https://" + ln.Addr().String(),
+		"--ca", bundle.CAFile,
+		"--cert", bundle.ClientCertFile,
+		"--key", bundle.ClientKeyFile,
+		"use", "a", "--print-path",
+	}, &stdout, &stderr)
+	if code != ExitSuccess {
+		t.Fatalf("use exit %d: %s", code, stderr.String())
+	}
+	if strings.TrimSpace(stdout.String()) != path {
+		t.Fatalf("expected cache path %s, got %s", path, stdout.String())
+	}
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !after.ModTime().Equal(before.ModTime()) {
+		t.Fatalf("cached kubeconfig was rewritten")
+	}
+}
+
+func TestExecUsesInjectedKubeconfig(t *testing.T) {
+	// Build a fake kubeconfig and exercise exec without a broker by calling the
+	// command through a real broker instance.
+	dir := t.TempDir()
+	bundle, err := testutil.Generate(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := broker.New(broker.Config{
+		CAFile:        bundle.CAFile,
+		CertFile:      bundle.BrokerCertFile,
+		KeyFile:       bundle.BrokerKeyFile,
+		StaleAfter:    time.Second,
+		OfflineAfter:  2 * time.Second,
+		SweepInterval: 100 * time.Millisecond,
+		Logger:        log.New(io.Discard, "", 0),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go srv.Serve(ln)
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+	}()
+	client, err := newClient(&Options{
+		BrokerURL: "https://" + ln.Addr().String(),
+		CAFile:    bundle.CAFile,
+		CertFile:  bundle.ClientCertFile,
+		KeyFile:   bundle.ClientKeyFile,
+		Timeout:   time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Heartbeat(context.Background(), api.HeartbeatRequest{
+		ClusterName: "a", ClusterUID: "uid-a", Kubeconfig: "apiVersion: v1\nkind: Config\n",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("SAGAX_SESSION_ID", "exec-test")
+	var stdout, stderr bytes.Buffer
+	code := Run(context.Background(), []string{
+		"--broker-url", "https://" + ln.Addr().String(),
+		"--ca", bundle.CAFile,
+		"--cert", bundle.ClientCertFile,
+		"--key", bundle.ClientKeyFile,
+		"exec", "a", "--", "/bin/sh", "-c", `printf '%s' "$KUBECONFIG"`,
+	}, &stdout, &stderr)
+	if code != ExitSuccess {
+		t.Fatalf("exec exit %d: %s", code, stderr.String())
+	}
+	path := stdout.String()
+	if path == "" || !strings.Contains(path, "/sagax-exec-test-a/kubeconfig") {
+		t.Fatalf("child did not receive session KUBECONFIG: %q", path)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("kubeconfig not found: %v", err)
+	}
+}
+
+func TestExitCodeMapping(t *testing.T) {
+	if got := exitCodeFor(&brokerclient.APIError{StatusCode: 404}); got != ExitClusterNotFound {
+		t.Fatalf("404 exit = %d", got)
+	}
+	if got := exitCodeFor(&brokerclient.APIError{StatusCode: 409}); got != ExitClusterUnavailable {
+		t.Fatalf("409 exit = %d", got)
+	}
+	if got := exitCodeFor(io.EOF); got != ExitGeneral {
+		t.Fatalf("network exit = %d", got)
+	}
+}
