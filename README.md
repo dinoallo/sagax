@@ -251,6 +251,9 @@ sagax skill install --scope project
 sagax instructions --scope project
 ```
 
+Connection settings can also live in `~/.config/sagax/config.json` instead of
+environment variables; see [Configuration file](#configuration-file).
+
 ## Helm deployment
 
 Both components ship as Helm charts under `deploy/helm/`:
@@ -314,10 +317,45 @@ Standard output is machine-readable. Human diagnostics go to stderr.
 | `sagax instructions [--scope user\|project] [--write]` | Prints or writes the embedded `AGENTS.md` contract |
 | `sagax version` | Prints version |
 
+### Configuration file
+
+The CLI reads an optional JSON file so that every shell and Codex session
+running as the same user picks up the same connection settings.
+
+- Default path: `$XDG_CONFIG_HOME/sagax/config.json`, or
+  `~/.config/sagax/config.json` when `XDG_CONFIG_HOME` is unset.
+- Select another file with `--config <path>` or `SAGAX_CONFIG_FILE`.
+- Relative paths inside the file resolve against the file's directory; `~`
+  expands to the home directory.
+- Unknown fields are rejected so typos fail loudly.
+- A missing default file is fine; a missing file named explicitly is an error.
+
+```json
+{
+  "broker_url": "https://broker.example.com:8443",
+  "ca_file": "~/.sagax/ca.crt",
+  "cert_file": "~/.sagax/cli.crt",
+  "key_file": "~/.sagax/cli.key",
+  "server_name": "broker.example.com",
+  "timeout": "10s"
+}
+```
+
+Precedence: **flags > environment variables > config file > built-in defaults**.
+`SAGAX_SESSION_ID` and `SAGAX_CACHE_TTL` are environment-only and are not read
+from the file. The file holds paths and URLs, not key material; keep `cli.key`
+outside the repository with mode `0600`.
+
+Because the file lives under the user's home directory, every Codex session that
+runs as the same user sees it, including sessions in different worktrees. A
+session with a different `HOME` or `XDG_CONFIG_HOME` (for example inside a
+container) will not; point `SAGAX_CONFIG_FILE` at a path it can read instead.
+
 ### Environment variables
 
 | Variable | Purpose |
 |----------|---------|
+| `SAGAX_CONFIG_FILE` | CLI configuration file (default `~/.config/sagax/config.json`) |
 | `SAGAX_BROKER_URL` | Broker base URL (`https://...`) |
 | `SAGAX_CA_FILE` | CA bundle |
 | `SAGAX_CERT_FILE` | CLI client certificate |

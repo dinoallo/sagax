@@ -125,6 +125,9 @@ healthy list to suggest a replacement instead of retrying the failed cluster.
 - Do not run `kubectl config` against the global config. Session-local
   `kubectl config set-context` is safe only when `KUBECONFIG` points at the
   sagax temporary file.
-- If `sagax` is not configured, report the missing `SAGAX_BROKER_URL`,
-  `SAGAX_CA_FILE`, `SAGAX_CERT_FILE`, and `SAGAX_KEY_FILE` instead of guessing
-  API server addresses.
+- Connection settings may come from `SAGAX_*` environment variables or from
+  `~/.config/sagax/config.json`, so run `sagax ls --json` before concluding that
+  `sagax` is not configured. If it reports `broker URL is required` or a missing
+  certificate file, report the missing `SAGAX_BROKER_URL`, `SAGAX_CA_FILE`,
+  `SAGAX_CERT_FILE`, or `SAGAX_KEY_FILE` setting instead of guessing API server
+  addresses.

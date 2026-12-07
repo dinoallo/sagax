@@ -162,6 +162,38 @@ sagax skill install --scope project
 sagax instructions --scope project
 ```
 
+### 配置文件
+
+CLI 支持从可选的 JSON 配置文件读取连接参数，同一用户下的所有 shell 和 Codex
+session 都会读到同一份配置：
+
+- 默认路径：`$XDG_CONFIG_HOME/sagax/config.json`，未设置 `XDG_CONFIG_HOME`
+  时为 `~/.config/sagax/config.json`。
+- 使用 `--config <path>` 或 `SAGAX_CONFIG_FILE` 指定其他文件。
+- 文件内的相对路径相对于配置文件所在目录解析，`~` 会展开为用户主目录。
+- 未知字段会被拒绝，避免拼写错误被静默忽略。
+- 默认文件不存在没有问题；显式指定的文件不存在则报错。
+
+```json
+{
+  "broker_url": "https://broker.example.com:8443",
+  "ca_file": "~/.sagax/ca.crt",
+  "cert_file": "~/.sagax/cli.crt",
+  "key_file": "~/.sagax/cli.key",
+  "server_name": "broker.example.com",
+  "timeout": "10s"
+}
+```
+
+优先级：**命令行参数 > 环境变量 > 配置文件 > 内置默认值**。`SAGAX_SESSION_ID`
+和 `SAGAX_CACHE_TTL` 只支持环境变量，不从配置文件读取。配置文件只存放路径和
+URL，不存放私钥内容；`cli.key` 放在仓库之外并保持 `0600` 权限。
+
+配置文件位于用户主目录下，因此同一用户启动的每个 Codex session（包括不同
+worktree 中的 session）都能读到。如果 session 运行在容器里、`HOME` 或
+`XDG_CONFIG_HOME` 与宿主机不同，就读不到宿主机上的文件，此时用
+`SAGAX_CONFIG_FILE` 指向一个它能访问的路径。
+
 ## 退出码
 
 | 退出码 | 含义 | 建议动作 |

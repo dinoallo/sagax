@@ -40,11 +40,21 @@ type Options struct {
 	KeyFile    string
 	ServerName string
 	Timeout    time.Duration
+	config     *resolvedConfig
 }
 
 // Run executes the CLI and returns a deterministic exit code.
 func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	opts := &Options{}
+	configPath := configPathFromArgs(args)
+	if configPath == "" {
+		configPath = envString("SAGAX_CONFIG_FILE", "")
+	}
+	cfg, err := loadConfig(configPath)
+	if err != nil {
+		printLocalError(stderr, err)
+		return ExitGeneral
+	}
+	opts := &Options{config: cfg}
 	root := flag.NewFlagSet("sagax", flag.ContinueOnError)
 	root.SetOutput(stderr)
 	root.Usage = func() { printUsage(stderr) }
@@ -92,12 +102,17 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 }
 
 func addGlobalFlags(fs *flag.FlagSet, opts *Options) {
-	fs.StringVar(&opts.BrokerURL, "broker-url", envString("SAGAX_BROKER_URL", ""), "sagaxd base URL (SAGAX_BROKER_URL)")
-	fs.StringVar(&opts.CAFile, "ca", envString("SAGAX_CA_FILE", ""), "CA bundle (SAGAX_CA_FILE)")
-	fs.StringVar(&opts.CertFile, "cert", envString("SAGAX_CERT_FILE", ""), "client certificate (SAGAX_CERT_FILE)")
-	fs.StringVar(&opts.KeyFile, "key", envString("SAGAX_KEY_FILE", ""), "client key (SAGAX_KEY_FILE)")
-	fs.StringVar(&opts.ServerName, "server-name", envString("SAGAX_TLS_SERVER_NAME", ""), "TLS server name override (SAGAX_TLS_SERVER_NAME)")
-	fs.DurationVar(&opts.Timeout, "timeout", envDuration("SAGAX_TIMEOUT", 10*time.Second), "request timeout (SAGAX_TIMEOUT)")
+	cfg := opts.config
+	if cfg == nil {
+		cfg = &resolvedConfig{Timeout: defaultTimeout}
+	}
+	fs.String("config", envString("SAGAX_CONFIG_FILE", ""), "config file (default: ~/.config/sagax/config.json)")
+	fs.StringVar(&opts.BrokerURL, "broker-url", envString("SAGAX_BROKER_URL", cfg.BrokerURL), "sagaxd base URL (SAGAX_BROKER_URL)")
+	fs.StringVar(&opts.CAFile, "ca", envString("SAGAX_CA_FILE", cfg.CAFile), "CA bundle (SAGAX_CA_FILE)")
+	fs.StringVar(&opts.CertFile, "cert", envString("SAGAX_CERT_FILE", cfg.CertFile), "client certificate (SAGAX_CERT_FILE)")
+	fs.StringVar(&opts.KeyFile, "key", envString("SAGAX_KEY_FILE", cfg.KeyFile), "client key (SAGAX_KEY_FILE)")
+	fs.StringVar(&opts.ServerName, "server-name", envString("SAGAX_TLS_SERVER_NAME", cfg.ServerName), "TLS server name override (SAGAX_TLS_SERVER_NAME)")
+	fs.DurationVar(&opts.Timeout, "timeout", envDuration("SAGAX_TIMEOUT", cfg.Timeout), "request timeout (SAGAX_TIMEOUT)")
 }
 
 func newFlagSet(name string, opts *Options, stderr io.Writer) *flag.FlagSet {
@@ -437,12 +452,17 @@ Commands:
   version                         Print the version
 
 Global flags (also available as SAGAX_* environment variables):
+  --config        SAGAX_CONFIG_FILE
   --broker-url    SAGAX_BROKER_URL
   --ca            SAGAX_CA_FILE
   --cert          SAGAX_CERT_FILE
   --key           SAGAX_KEY_FILE
   --server-name   SAGAX_TLS_SERVER_NAME
   --timeout       SAGAX_TIMEOUT
+
+Configuration file: ~/.config/sagax/config.json (or $XDG_CONFIG_HOME/sagax/config.json).
+Flags override environment variables, which override the config file, which
+overrides built-in defaults.
 `)
 }
 
