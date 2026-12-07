@@ -133,6 +133,13 @@ helm upgrade --install sagax-agent deploy/helm/sagax-agent \
 
 运行 `make helm-lint` 检查两个 Chart。
 
+### 后续计划
+
+- [ ] 支持 Ingress 暴露 Broker。Broker 要求 mTLS 客户端证书，普通 HTTP
+  Ingress 会终止 TLS，因此需要 TCP/TLS passthrough 类 Ingress（例如
+  Traefik TLSRoute、Istio TCP 路由），并为 Ingress 主机名配置证书 SAN。
+  在实现之前，请使用 NodePort 或 LoadBalancer。
+
 ## CLI 使用
 
 ```bash

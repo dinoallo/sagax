@@ -184,6 +184,12 @@ helm template sagax-agent deploy/helm/sagax-agent \
 - [`sagax-broker` values](./sagax-broker/README.md#values)
 - [`sagax-agent` values](./sagax-agent/README.md#values)
 
+## Roadmap
+
+- [ ] Ingress support for the broker. mTLS requires TCP/TLS passthrough; a
+  standard HTTP Ingress cannot forward client certificates. Until then, use
+  NodePort or LoadBalancer.
+
 ## Security notes
 
 - The broker and agents only speak TLS 1.3 with client certificates; there is

@@ -282,6 +282,14 @@ helm upgrade --install sagax-agent deploy/helm/sagax-agent \
 
 Run `make helm-lint` to lint both charts.
 
+### Roadmap
+
+- [ ] Ingress support for the broker. The broker requires mTLS client
+  certificates, so a standard HTTP Ingress cannot terminate TLS; this needs a
+  TCP/TLS passthrough Ingress (for example Traefik TLSRoute or Istio TCP
+  routing) and certificate SANs for the Ingress hostname. Until then, use
+  NodePort or LoadBalancer.
+
 ## CLI contract
 
 Standard output is machine-readable. Human diagnostics go to stderr.

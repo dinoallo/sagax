@@ -176,6 +176,12 @@ helm template sagax-agent deploy/helm/sagax-agent \
 - [`sagax-broker` values](./sagax-broker/README.zh-CN.md#values)
 - [`sagax-agent` values](./sagax-agent/README.zh-CN.md#values)
 
+## 后续计划
+
+- [ ] 支持 Ingress 暴露 Broker。mTLS 需要 TCP/TLS passthrough，普通
+  HTTP Ingress 无法转发客户端证书。在实现之前，请使用 NodePort 或
+  LoadBalancer。
+
 ## 安全说明
 
 - Broker 和 Agent 仅使用 TLS 1.3 + 客户端证书通信，没有明文监听。
