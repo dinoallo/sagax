@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "sagax-agent values",
+  "type": "object",
+  "properties": {
+    "nameOverride": { "type": "string" },
+    "fullnameOverride": { "type": "string" },
+    "replicaCount": { "type": "integer", "minimum": 0 },
+    "image": {
+      "type": "object",
+      "properties": {
+        "repository": { "type": "string" },
+        "tag": { "type": "string" },
+        "pullPolicy": { "type": "string", "enum": ["Always", "IfNotPresent", "Never"] }
+      }
+    },
+    "imagePullSecrets": { "type": "array" },
+    "podAnnotations": { "type": "object" },
+    "podLabels": { "type": "object" },
+    "hostAliases": { "type": "array" },
+    "serviceAccount": {
+      "type": "object",
+      "properties": {
+        "create": { "type": "boolean" },
+        "name": { "type": "string" },
+        "annotations": { "type": "object" },
+        "automount": { "type": "boolean" }
+      }
+    },
+    "podSecurityContext": { "type": "object" },
+    "securityContext": { "type": "object" },
+    "broker": {
+      "type": "object",
+      "properties": {
+        "url": { "type": "string" },
+        "serverName": { "type": "string" },
+        "timeout": { "type": "string" }
+      }
+    },
+    "cluster": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "uid": { "type": "string" },
+        "apiServer": { "type": "string" },
+        "namespace": { "type": "string" },
+        "labels": { "type": "object", "additionalProperties": { "type": "string" } },
+        "summary": { "type": "string" },
+        "capabilities": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "credentials": {
+      "type": "object",
+      "properties": {
+        "mode": { "type": "string", "enum": ["file", "tokenrequest"] },
+        "kubeconfig": { "type": "string" },
+        "kubeconfigExistingSecret": { "type": "string" },
+        "tokenServiceAccount": { "type": "string" },
+        "clusterRole": { "type": "string" },
+        "tokenNamespace": { "type": "string" },
+        "tokenExpiration": { "type": "string" },
+        "tokenRefreshBefore": { "type": "string" },
+        "tokenAudiences": { "type": "string" },
+        "inClusterAPIServer": { "type": "string" }
+      }
+    },
+    "tls": {
+      "type": "object",
+      "properties": {
+        "existingSecret": { "type": "string" },
+        "ca": { "type": "string" },
+        "cert": { "type": "string" },
+        "key": { "type": "string" }
+      }
+    },
+    "heartbeat": {
+      "type": "object",
+      "properties": {
+        "interval": { "type": "string" }
+      }
+    },
+    "resources": { "type": "object" },
+    "nodeSelector": { "type": "object" },
+    "tolerations": { "type": "array" },
+    "affinity": { "type": "object" },
+    "priorityClassName": { "type": "string" },
+    "terminationGracePeriodSeconds": { "type": "integer", "minimum": 0 },
+    "extraArgs": { "type": "array" },
+    "extraEnv": { "type": "array" },
+    "extraVolumes": { "type": "array" },
+    "extraVolumeMounts": { "type": "array" }
+  }
+}

@@ -1,0 +1,123 @@
+# Default values for sagax-agent.
+
+nameOverride: ""
+fullnameOverride: ""
+
+# One agent per cluster. A higher replica count would race on cluster_uid
+# changes and is not supported by the broker record model.
+replicaCount: 1
+
+image:
+  repository: sagax-agent
+  # Defaults to the chart appVersion when empty.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+podAnnotations: {}
+podLabels: {}
+
+# Optional /etc/hosts entries, useful when the broker hostname is not
+# resolvable from inside the cluster.
+hostAliases: []
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+  # Must stay true in tokenrequest mode so the agent can call the TokenRequest
+  # API with its own projected token.
+  automount: true
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+broker:
+  # Required. Must be reachable from the agent pods and must match a SAN in
+  # the broker certificate, for example https://192.168.128.103:8443.
+  url: ""
+  # Optional TLS server name override (TLS_SERVER_NAME).
+  serverName: ""
+  timeout: 10s
+
+cluster:
+  # Required. Human-readable cluster name reported to the broker.
+  name: ""
+  # Required. Globally unique cluster UID, for example the kube-system
+  # namespace UID.
+  uid: ""
+  # Required in tokenrequest mode. Externally reachable https API server.
+  apiServer: ""
+  # Default namespace written into the generated kubeconfig context.
+  namespace: default
+  # Cluster labels reported in discovery output.
+  labels: {}
+  summary: ""
+  capabilities:
+    - k8s-admin
+
+credentials:
+  # "tokenrequest" (recommended) or "file".
+  mode: tokenrequest
+
+  # file mode: inline kubeconfig, or an existing Secret with a "kubeconfig"
+  # key. The agent rewrites the API server to cluster.apiServer when set.
+  kubeconfig: ""
+  kubeconfigExistingSecret: ""
+
+  # tokenrequest mode:
+  # Name of the credential ServiceAccount. Defaults to "<fullname>-credential".
+  tokenServiceAccount: ""
+  # ClusterRole bound to the credential ServiceAccount.
+  clusterRole: cluster-admin
+  # Namespace of the credential ServiceAccount. Defaults to the release namespace.
+  tokenNamespace: ""
+  tokenExpiration: 1h
+  # Defaults to half of tokenExpiration.
+  tokenRefreshBefore: ""
+  tokenAudiences: ""
+  inClusterAPIServer: ""
+
+# mTLS material. Either point existingSecret at a Secret with the keys
+# ca.crt, tls.crt and tls.key, or provide PEM values inline (for example with
+# --set-file). The CA must be the broker CA and the certificate must be an
+# agent client certificate signed by it.
+tls:
+  existingSecret: ""
+  ca: ""
+  cert: ""
+  key: ""
+
+heartbeat:
+  interval: 15s
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 16Mi
+  limits:
+    cpu: 100m
+    memory: 64Mi
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+priorityClassName: ""
+terminationGracePeriodSeconds: 5
+
+extraArgs: []
+extraEnv: []
+extraVolumes: []
+extraVolumeMounts: []

@@ -23,6 +23,7 @@ make build
 # 2. 生成测试证书（BROKER_IP 必须是集群可访问的地址）
 BROKER_IP=192.168.128.103 BROKER_DNS=broker.sagax.local \
   ./deploy/certs/gen-certs.sh deploy/certs/out
+# 可通过 BROKER_SANS 追加逗号分隔的 openssl SAN，例如 Helm 部署使用的 Service DNS 名称
 
 # 3. 运行 Broker（推荐 Docker host 网络）
 docker build -f deploy/docker/broker.Dockerfile -t sagax-broker:dev .
@@ -93,6 +94,44 @@ API_SERVER=https://192.168.129.28:6443 \
 可选参数：`TOKEN_EXPIRATION`（默认 `1h`，Kubernetes 最小 `10m`）、
 `TOKEN_REFRESH_BEFORE`（默认为生命周期的一半）、`TOKEN_AUDIENCES`、
 `TOKEN_SERVICE_ACCOUNT`。
+
+## 使用 Helm 部署
+
+`deploy/helm/` 提供两个独立的 Chart：
+
+- `sagax-broker`：部署 `sagaxd`，包含 mTLS、可选状态卷和 Service。
+- `sagax-agent`：部署心跳 Agent、TokenRequest RBAC 和 mTLS 材料。
+
+两个 Chart 相互独立，因为 Broker 和 Agent 通常运行在不同集群。完整说明见
+[`deploy/helm/README.zh-CN.md`](deploy/helm/README.zh-CN.md)，其中也包含
+`file` 凭据模式的用法。
+
+```bash
+# Broker（管理集群）
+helm upgrade --install sagax-broker deploy/helm/sagax-broker \
+  --namespace sagax-system --create-namespace \
+  --set-file tls.ca=deploy/certs/out/ca.crt \
+  --set-file tls.cert=deploy/certs/out/broker.crt \
+  --set-file tls.key=deploy/certs/out/broker.key \
+  --set persistence.enabled=true
+
+# Agent（每个被管理集群）
+CLUSTER_UID="$(kubectl --kubeconfig /tmp/sagax-kubeconfig-source \
+  get namespace kube-system -o jsonpath='{.metadata.uid}')"
+
+helm upgrade --install sagax-agent deploy/helm/sagax-agent \
+  --namespace sagax-system --create-namespace \
+  --kubeconfig /tmp/sagax-kubeconfig-source \
+  --set broker.url=https://192.168.128.103:8443 \
+  --set cluster.name=a \
+  --set cluster.uid="$CLUSTER_UID" \
+  --set cluster.apiServer=https://192.168.129.28:6443 \
+  --set-file tls.ca=deploy/certs/out/ca.crt \
+  --set-file tls.cert=deploy/certs/out/agent.crt \
+  --set-file tls.key=deploy/certs/out/agent.key
+```
+
+运行 `make helm-lint` 检查两个 Chart。
 
 ## CLI 使用
 

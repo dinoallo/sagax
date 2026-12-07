@@ -1,0 +1,15 @@
+apiVersion: v2
+name: sagax-broker
+description: Helm chart for the Sagax mTLS cluster credential broker (sagaxd)
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.22.0-0"
+keywords:
+  - kubernetes
+  - credentials
+  - mtls
+  - sagax
+home: https://github.com/sagax/sagax
+maintainers:
+  - name: Sagax Maintainers

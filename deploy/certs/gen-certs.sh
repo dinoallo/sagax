@@ -7,6 +7,9 @@ OUT_DIR=${1:-deploy/certs/out}
 BROKER_IP=${BROKER_IP:-192.168.128.103}
 BROKER_DNS=${BROKER_DNS:-broker.sagax.local}
 DAYS=${DAYS:-3650}
+# Extra comma-separated openssl SAN entries, for example
+# "DNS:sagax-broker.sagax-system.svc,DNS:sagax-broker.sagax-system.svc.cluster.local".
+BROKER_SANS=${BROKER_SANS:-}
 
 umask 077
 mkdir -p "$OUT_DIR"
@@ -15,6 +18,9 @@ cd "$OUT_DIR"
 echo "Generating certificates in $OUT_DIR"
 echo "  Broker IP:  $BROKER_IP"
 echo "  Broker DNS: $BROKER_DNS"
+if [[ -n "$BROKER_SANS" ]]; then
+  echo "  Extra SANs: $BROKER_SANS"
+fi
 
 # Root CA
 openssl ecparam -name prime256v1 -genkey -noout -out ca.key
@@ -27,11 +33,15 @@ openssl req -new -x509 -days "$DAYS" -sha256 \
 
 # Broker server certificate with SANs. Go requires the SAN to contain the
 # address used by clients.
+BROKER_SAN="DNS:localhost,DNS:${BROKER_DNS},IP:127.0.0.1,IP:::1,IP:${BROKER_IP}"
+if [[ -n "$BROKER_SANS" ]]; then
+  BROKER_SAN+=",${BROKER_SANS}"
+fi
 cat > broker.ext <<EOF
 basicConstraints=CA:FALSE
 keyUsage=critical,digitalSignature
 extendedKeyUsage=serverAuth
-subjectAltName=DNS:localhost,DNS:${BROKER_DNS},IP:127.0.0.1,IP:::1,IP:${BROKER_IP}
+subjectAltName=${BROKER_SAN}
 EOF
 openssl ecparam -name prime256v1 -genkey -noout -out broker.key
 openssl req -new -key broker.key -out broker.csr -subj "/CN=sagax-broker"

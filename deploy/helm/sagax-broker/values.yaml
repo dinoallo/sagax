@@ -1,0 +1,117 @@
+# Default values for sagax-broker.
+
+nameOverride: ""
+fullnameOverride: ""
+
+# The broker keeps a single cluster registry and an optional state file, so it
+# must run exactly one replica.
+replicaCount: 1
+
+image:
+  repository: sagax-broker
+  # Defaults to the chart appVersion when empty.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+podAnnotations: {}
+podLabels: {}
+
+serviceAccount:
+  # The broker does not call the Kubernetes API.
+  create: true
+  name: ""
+  annotations: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65534
+  runAsGroup: 65534
+  fsGroup: 65534
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+service:
+  type: ClusterIP
+  port: 8443
+  # Used when type=NodePort.
+  nodePort: null
+  clusterIP: ""
+  loadBalancerIP: ""
+  loadBalancerSourceRanges: []
+  externalTrafficPolicy: ""
+  annotations: {}
+  labels: {}
+
+# mTLS material. Either point existingSecret at a Secret with the keys
+# ca.crt, tls.crt and tls.key, or provide PEM values inline (for example with
+# --set-file). The CA must also sign the agent and CLI client certificates.
+tls:
+  existingSecret: ""
+  ca: ""
+  cert: ""
+  key: ""
+
+# Listen address for sagaxd. Defaults to ":<containerPort>".
+listen: ""
+# Container port; must match the port in listen.
+containerPort: 8443
+
+# Optional broker state persistence. The state file contains cluster
+# credentials, so keep it on a private volume.
+persistence:
+  enabled: false
+  existingClaim: ""
+  storageClass: ""
+  accessModes:
+    - ReadWriteOnce
+  size: 1Gi
+  annotations: {}
+  selector: {}
+
+status:
+  staleAfter: 60s
+  offlineAfter: 300s
+  sweepInterval: 10s
+
+maxBodyBytes: 4194304
+
+livenessProbe:
+  enabled: true
+  initialDelaySeconds: 5
+  periodSeconds: 10
+  timeoutSeconds: 3
+  failureThreshold: 3
+
+readinessProbe:
+  enabled: true
+  initialDelaySeconds: 5
+  periodSeconds: 10
+  timeoutSeconds: 3
+  failureThreshold: 3
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 16Mi
+  limits:
+    cpu: 100m
+    memory: 64Mi
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+priorityClassName: ""
+terminationGracePeriodSeconds: 10
+
+extraArgs: []
+extraEnv: []
+extraVolumes: []
+extraVolumeMounts: []

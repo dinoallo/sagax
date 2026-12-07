@@ -1,0 +1,168 @@
+{{- include "sagax-agent.validate" . -}}
+{{- if gt (int .Values.replicaCount) 1 }}
+{{- fail "sagax-agent must run exactly one replica per cluster: multiple agents race on cluster_uid changes" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "sagax-agent.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "sagax-agent.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  strategy:
+    # Recreate prevents two agents from racing on a cluster_uid change.
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "sagax-agent.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      {{- if or (not .Values.tls.existingSecret) (and (eq .Values.credentials.mode "file") (not .Values.credentials.kubeconfigExistingSecret)) .Values.podAnnotations }}
+      annotations:
+        {{- if not .Values.tls.existingSecret }}
+        checksum/tls: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- end }}
+        {{- if and (eq .Values.credentials.mode "file") (not .Values.credentials.kubeconfigExistingSecret) }}
+        checksum/kubeconfig: {{ include (print $.Template.BasePath "/kubeconfig-secret.yaml") . | sha256sum }}
+        {{- end }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- end }}
+      labels:
+        {{- include "sagax-agent.labels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "sagax-agent.serviceAccountName" . }}
+      automountServiceAccountToken: {{ .Values.serviceAccount.automount }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+      {{- with .Values.hostAliases }}
+      hostAliases:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      containers:
+        - name: sagax-agent
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --interval
+            - {{ .Values.heartbeat.interval | quote }}
+            - --timeout
+            - {{ .Values.broker.timeout | quote }}
+            {{- with .Values.extraArgs }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          env:
+            - name: BROKER_URL
+              value: {{ .Values.broker.url | quote }}
+            - name: CLUSTER_NAME
+              value: {{ .Values.cluster.name | quote }}
+            - name: CLUSTER_UID
+              value: {{ .Values.cluster.uid | quote }}
+            {{- with .Values.cluster.apiServer }}
+            - name: EXTERNAL_API_SERVER
+              value: {{ . | quote }}
+            {{- end }}
+            - name: DEFAULT_NAMESPACE
+              value: {{ .Values.cluster.namespace | quote }}
+            - name: KUBECONFIG_SOURCE
+              value: {{ .Values.credentials.mode | quote }}
+            {{- with .Values.broker.serverName }}
+            - name: TLS_SERVER_NAME
+              value: {{ . | quote }}
+            {{- end }}
+            - name: CA_FILE
+              value: /etc/sagax/tls/ca.crt
+            - name: CERT_FILE
+              value: /etc/sagax/tls/tls.crt
+            - name: KEY_FILE
+              value: /etc/sagax/tls/tls.key
+            {{- with .Values.cluster.labels }}
+            - name: LABELS
+              value: {{ toJson . | quote }}
+            {{- end }}
+            {{- with .Values.cluster.summary }}
+            - name: SUMMARY
+              value: {{ . | quote }}
+            {{- end }}
+            - name: CAPABILITIES
+              value: {{ join "," .Values.cluster.capabilities | quote }}
+            {{- if eq .Values.credentials.mode "tokenrequest" }}
+            - name: TOKEN_SERVICE_ACCOUNT
+              value: {{ include "sagax-agent.credentialServiceAccountName" . | quote }}
+            - name: TOKEN_NAMESPACE
+              value: {{ include "sagax-agent.tokenNamespace" . | quote }}
+            - name: TOKEN_EXPIRATION
+              value: {{ .Values.credentials.tokenExpiration | quote }}
+            {{- with .Values.credentials.tokenRefreshBefore }}
+            - name: TOKEN_REFRESH_BEFORE
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.credentials.tokenAudiences }}
+            - name: TOKEN_AUDIENCES
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.credentials.inClusterAPIServer }}
+            - name: IN_CLUSTER_API_SERVER
+              value: {{ . | quote }}
+            {{- end }}
+            {{- else }}
+            - name: ADMIN_KUBECONFIG
+              value: /etc/sagax/kubeconfig/kubeconfig
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          volumeMounts:
+            - name: tls
+              mountPath: /etc/sagax/tls
+              readOnly: true
+            {{- if eq .Values.credentials.mode "file" }}
+            - name: kubeconfig
+              mountPath: /etc/sagax/kubeconfig
+              readOnly: true
+            {{- end }}
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+      volumes:
+        - name: tls
+          secret:
+            secretName: {{ include "sagax-agent.tlsSecretName" . }}
+            defaultMode: 0440
+            items:
+              - key: ca.crt
+                path: ca.crt
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key
+        {{- if eq .Values.credentials.mode "file" }}
+        - name: kubeconfig
+          secret:
+            secretName: {{ include "sagax-agent.kubeconfigSecretName" . }}
+            defaultMode: 0440
+            items:
+              - key: kubeconfig
+                path: kubeconfig
+        {{- end }}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}

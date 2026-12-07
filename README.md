@@ -64,6 +64,7 @@ The local `sagax` CLI discovers healthy clusters and materializes a
 - OpenSSL for the test CA
 - Docker (optional, recommended for running the broker on a host that is
   reachable from the cluster)
+- Helm 3.8+ (optional, for the charts in `deploy/helm/`)
 - A cluster that can reach the broker address (for example the host IP on the
   same L2/L3 network)
 
@@ -88,6 +89,9 @@ must contain that IP in its SAN.
 BROKER_IP=192.168.128.103 BROKER_DNS=broker.sagax.local \
   ./deploy/certs/gen-certs.sh deploy/certs/out
 ```
+
+Set `BROKER_SANS` to add extra comma-separated openssl SAN entries, for
+example Service DNS names used by in-cluster Helm deployments.
 
 Generated files:
 
@@ -237,6 +241,46 @@ sagax skill print
 sagax skill install --scope project
 sagax instructions --scope project
 ```
+
+## Helm deployment
+
+Both components ship as Helm charts under `deploy/helm/`:
+
+- `sagax-broker` deploys `sagaxd` with mTLS, an optional state volume and a
+  Service.
+- `sagax-agent` deploys the heartbeat agent, TokenRequest RBAC and mTLS
+  material.
+
+The charts are independent because the broker and the agents usually run in
+different clusters. See [`deploy/helm/README.md`](deploy/helm/README.md) for
+the full guide, including the `file` credential mode.
+
+```bash
+# Broker (management cluster)
+helm upgrade --install sagax-broker deploy/helm/sagax-broker \
+  --namespace sagax-system --create-namespace \
+  --set-file tls.ca=deploy/certs/out/ca.crt \
+  --set-file tls.cert=deploy/certs/out/broker.crt \
+  --set-file tls.key=deploy/certs/out/broker.key \
+  --set persistence.enabled=true
+
+# Agent (each managed cluster)
+CLUSTER_UID="$(kubectl --kubeconfig /tmp/sagax-kubeconfig-source \
+  get namespace kube-system -o jsonpath='{.metadata.uid}')"
+
+helm upgrade --install sagax-agent deploy/helm/sagax-agent \
+  --namespace sagax-system --create-namespace \
+  --kubeconfig /tmp/sagax-kubeconfig-source \
+  --set broker.url=https://192.168.128.103:8443 \
+  --set cluster.name=a \
+  --set cluster.uid="$CLUSTER_UID" \
+  --set cluster.apiServer=https://192.168.129.28:6443 \
+  --set-file tls.ca=deploy/certs/out/ca.crt \
+  --set-file tls.cert=deploy/certs/out/agent.crt \
+  --set-file tls.key=deploy/certs/out/agent.key
+```
+
+Run `make helm-lint` to lint both charts.
 
 ## CLI contract
 
@@ -459,6 +503,7 @@ internal/skill/      embedded SKILL.md and AGENTS.md
 internal/testutil/   test certificate generation
 deploy/certs/        certificate generation script
 deploy/docker/       broker and agent Dockerfiles
+deploy/helm/         Helm charts for sagax-broker and sagax-agent
 deploy/k8s/          reserved for static manifests
 scripts/             deployment and acceptance helpers
 ```

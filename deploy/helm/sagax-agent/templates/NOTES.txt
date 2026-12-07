@@ -1,0 +1,24 @@
+Sagax agent for cluster "{{ .Values.cluster.name }}" has been deployed.
+
+Namespace:       {{ .Release.Namespace }}
+Deployment:      {{ include "sagax-agent.fullname" . }}
+Credential mode: {{ .Values.credentials.mode }}
+
+{{- if eq .Values.credentials.mode "tokenrequest" }}
+The agent mints short-lived tokens for ServiceAccount
+{{ include "sagax-agent.credentialServiceAccountName" . }} in namespace {{ include "sagax-agent.tokenNamespace" . }},
+bound to the {{ .Values.credentials.clusterRole }} ClusterRole.
+{{- else }}
+The agent reads its admin kubeconfig from Secret
+{{ include "sagax-agent.kubeconfigSecretName" . }}.
+{{- end }}
+
+It reports heartbeats to {{ .Values.broker.url }} every {{ .Values.heartbeat.interval }}.
+
+Verify the rollout:
+  kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ include "sagax-agent.fullname" . }}
+  kubectl -n {{ .Release.Namespace }} logs deployment/{{ include "sagax-agent.fullname" . }}
+
+Then check discovery from a host with the sagax CLI. Configure
+SAGAX_CA_FILE, SAGAX_CERT_FILE and SAGAX_KEY_FILE for the CLI certificate:
+  SAGAX_BROKER_URL={{ .Values.broker.url }} sagax ls --json

@@ -7,8 +7,9 @@ LDFLAGS := -s -w \
   -X github.com/sagax/sagax/internal/version.Commit=$(COMMIT) \
   -X github.com/sagax/sagax/internal/version.BuildDate=$(BUILD_DATE)
 GOFLAGS := -mod=mod -buildvcs=false
+HELM ?= helm
 
-.PHONY: all build test vet clean certs docker-build docker-push
+.PHONY: all build test vet clean certs docker-build docker-push helm-lint helm-template
 
 all: build
 
@@ -35,3 +36,33 @@ docker-build:
 
 docker-push:
 	docker push $(IMAGE)
+
+helm-lint:
+	$(HELM) lint deploy/helm/sagax-broker \
+	  --set tls.ca=dummy --set tls.cert=dummy --set tls.key=dummy
+	$(HELM) lint deploy/helm/sagax-agent \
+	  --set broker.url=https://broker.example.com:8443 \
+	  --set cluster.name=a --set cluster.uid=uid-a \
+	  --set cluster.apiServer=https://192.0.2.10:6443 \
+	  --set tls.ca=dummy --set tls.cert=dummy --set tls.key=dummy
+	$(HELM) lint deploy/helm/sagax-agent \
+	  --set credentials.mode=file --set credentials.kubeconfig=dummy \
+	  --set broker.url=https://broker.example.com:8443 \
+	  --set cluster.name=a --set cluster.uid=uid-a \
+	  --set tls.ca=dummy --set tls.cert=dummy --set tls.key=dummy
+
+helm-template:
+	$(HELM) template sagax-broker deploy/helm/sagax-broker \
+	  --set tls.ca=dummy --set tls.cert=dummy --set tls.key=dummy \
+	  --set persistence.enabled=true \
+	  --set service.type=NodePort --set service.nodePort=30443 > /dev/null
+	$(HELM) template sagax-agent deploy/helm/sagax-agent \
+	  --set broker.url=https://broker.example.com:8443 \
+	  --set cluster.name=a --set cluster.uid=uid-a \
+	  --set cluster.apiServer=https://192.0.2.10:6443 \
+	  --set tls.ca=dummy --set tls.cert=dummy --set tls.key=dummy > /dev/null
+	$(HELM) template sagax-agent deploy/helm/sagax-agent \
+	  --set credentials.mode=file --set credentials.kubeconfig=dummy \
+	  --set broker.url=https://broker.example.com:8443 \
+	  --set cluster.name=a --set cluster.uid=uid-a \
+	  --set tls.ca=dummy --set tls.cert=dummy --set tls.key=dummy > /dev/null

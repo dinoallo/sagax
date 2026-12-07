@@ -1,0 +1,27 @@
+Sagax broker has been deployed.
+
+Namespace: {{ .Release.Namespace }}
+Service:    {{ include "sagax-broker.fullname" . }}
+In-cluster: https://{{ include "sagax-broker.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.port }}
+
+{{- if eq .Values.service.type "NodePort" }}
+
+The Service is exposed as a NodePort. Make sure the broker certificate SANs
+contain the node addresses that agents and CLI users will connect to.
+{{- else if eq .Values.service.type "LoadBalancer" }}
+
+The Service is exposed through a load balancer. Make sure the broker
+certificate SANs contain the load balancer address or hostname.
+{{- else }}
+
+The Service is only reachable inside the cluster. Set service.type to
+NodePort or LoadBalancer if agents run in other clusters.
+{{- end }}
+
+Verify the rollout:
+  kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ include "sagax-broker.fullname" . }}
+
+Next, install the sagax-agent chart in every managed cluster. It needs:
+  - broker.url pointing at an address in the broker certificate SANs
+  - the same CA (tls.ca) that signs the broker certificate
+  - an agent client certificate and key signed by that CA (tls.cert / tls.key)

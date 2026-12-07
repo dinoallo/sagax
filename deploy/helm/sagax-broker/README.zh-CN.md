@@ -1,0 +1,127 @@
+# sagax-broker
+
+`sagaxd`（Sagax mTLS 集群凭据 Broker）的 Helm Chart。
+
+Broker 仅监听 TLS 1.3 并强制要求客户端证书，接收 Agent 心跳、维护集群注册表，
+并向 `sagax` CLI 分发凭据。Broker 是单实例组件：注册表和可选状态文件不做
+多副本复制，因此 `replicaCount` 必须保持为 `1`。
+
+## 安装
+
+先使用 `deploy/certs/gen-certs.sh` 生成证书。Broker 证书的 SAN 必须匹配
+Agent 和 CLI 客户端使用的地址。
+
+```bash
+export CERT_DIR=$PWD/deploy/certs/out
+
+helm upgrade --install sagax-broker deploy/helm/sagax-broker \
+  --namespace sagax-system --create-namespace \
+  --set-file tls.ca="$CERT_DIR/ca.crt" \
+  --set-file tls.cert="$CERT_DIR/broker.crt" \
+  --set-file tls.key="$CERT_DIR/broker.key" \
+  --set persistence.enabled=true
+```
+
+如果镜像在私有仓库中，请同时设置 `image.repository` 和 `image.tag`
+（可选 `imagePullSecrets`）。
+
+### TLS
+
+Chart 会创建一个包含 `ca.crt`、`tls.crt` 和 `tls.key` 的
+`kubernetes.io/tls` Secret。可以像上面那样内联 PEM，也可以将
+`tls.existingSecret` 指向已包含这些键的 Secret。如果 Secret 已经存在
+（例如在 Helm 之外创建），请使用 `tls.existingSecret`，避免 Helm 尝试
+接管它。
+
+CA 必须与签发 `agent.crt`、`cli.crt` 客户端证书的 CA 相同。
+
+### 暴露 Broker
+
+其他集群中的 Agent 需要一个可访问的地址：
+
+```bash
+--set service.type=NodePort --set service.nodePort=30443
+```
+
+```bash
+--set service.type=LoadBalancer --set service.loadBalancerIP=192.168.128.50
+```
+
+请确保对应的 IP 或主机名包含在 Broker 证书的 SAN 中。如果需要在集群内访问，
+还需要在 SAN 中包含 `<fullname>.<namespace>.svc` 和
+`<fullname>.<namespace>.svc.cluster.local`。
+
+### 状态持久化
+
+`persistence.enabled=true` 会创建一个挂载到 `/state` 的 PVC，并传入
+`--state-file /state/state.json`。状态文件包含集群凭据，请使用加密、
+受控的 StorageClass。不开启持久化时，注册表仅保存在内存中，重启后由
+Agent 心跳重建。
+
+### 探针
+
+Broker 要求客户端证书，kubelet 的 HTTP 探针无法完成 TLS 握手，因此
+Chart 使用针对容器端口的 `tcpSocket` 探针。
+
+## Values
+
+| 键 | 类型 | 默认值 | 说明 |
+|----|------|--------|------|
+| `nameOverride` | string | `""` | 覆盖 Chart 名称 |
+| `fullnameOverride` | string | `""` | 覆盖完整应用名称 |
+| `replicaCount` | int | `1` | 必须保持为 `1` |
+| `image.repository` | string | `sagax-broker` | Broker 镜像仓库 |
+| `image.tag` | string | `""` | 镜像标签；默认取 `appVersion` |
+| `image.pullPolicy` | string | `IfNotPresent` | 镜像拉取策略 |
+| `imagePullSecrets` | list | `[]` | Pod 拉取镜像的 Secret |
+| `podAnnotations` | map | `{}` | 额外 Pod 注解 |
+| `podLabels` | map | `{}` | 额外 Pod 标签 |
+| `serviceAccount.create` | bool | `true` | 是否创建 ServiceAccount |
+| `serviceAccount.name` | string | `""` | ServiceAccount 名称；默认取 release 名称 |
+| `serviceAccount.annotations` | map | `{}` | ServiceAccount 注解 |
+| `podSecurityContext` | map | 非 root，`65534:65534` | Pod 安全上下文 |
+| `securityContext` | map | 丢弃 `ALL`、只读根文件系统 | 容器安全上下文 |
+| `service.type` | string | `ClusterIP` | `ClusterIP`、`NodePort` 或 `LoadBalancer` |
+| `service.port` | int | `8443` | Service 端口 |
+| `service.nodePort` | int | `null` | `service.type=NodePort` 时的节点端口 |
+| `service.clusterIP` | string | `""` | 固定 ClusterIP |
+| `service.loadBalancerIP` | string | `""` | 负载均衡 IP |
+| `service.loadBalancerSourceRanges` | list | `[]` | 负载均衡来源范围 |
+| `service.externalTrafficPolicy` | string | `""` | `Cluster` 或 `Local` |
+| `service.annotations` | map | `{}` | Service 注解 |
+| `service.labels` | map | `{}` | 额外 Service 标签 |
+| `tls.existingSecret` | string | `""` | 包含 `ca.crt`、`tls.crt`、`tls.key` 的已有 Secret |
+| `tls.ca` | string | `""` | 内联 CA PEM（未设置 `existingSecret` 时必填） |
+| `tls.cert` | string | `""` | 内联服务端证书 PEM |
+| `tls.key` | string | `""` | 内联服务端私钥 PEM |
+| `listen` | string | `""` | 监听地址；默认为 `:containerPort` |
+| `containerPort` | int | `8443` | 容器端口；必须与 `listen` 中的端口一致 |
+| `persistence.enabled` | bool | `false` | 是否为状态文件创建 PVC |
+| `persistence.existingClaim` | string | `""` | 使用已有 PVC |
+| `persistence.storageClass` | string | `""` | StorageClass |
+| `persistence.accessModes` | list | `[ReadWriteOnce]` | PVC 访问模式 |
+| `persistence.size` | string | `1Gi` | PVC 大小 |
+| `persistence.annotations` | map | `{}` | PVC 注解 |
+| `persistence.selector` | map | `{}` | PVC 选择器 |
+| `status.staleAfter` | string | `60s` | 心跳超过该时长变为 `stale` |
+| `status.offlineAfter` | string | `300s` | 心跳超过该时长变为 `offline` |
+| `status.sweepInterval` | string | `10s` | 状态扫描间隔 |
+| `maxBodyBytes` | int | `4194304` | 心跳请求体上限 |
+| `livenessProbe` | map | tcp 探针，5s/10s | 存活探针配置 |
+| `readinessProbe` | map | tcp 探针，5s/10s | 就绪探针配置 |
+| `resources` | map | `10m/16Mi` requests | 容器资源 |
+| `nodeSelector` | map | `{}` | Pod 节点选择器 |
+| `tolerations` | list | `[]` | Pod 容忍 |
+| `affinity` | map | `{}` | Pod 亲和性 |
+| `priorityClassName` | string | `""` | Pod 优先级类 |
+| `terminationGracePeriodSeconds` | int | `10` | Pod 终止宽限期 |
+| `extraArgs` | list | `[]` | 额外 `sagaxd` 参数 |
+| `extraEnv` | list | `[]` | 额外容器环境变量 |
+| `extraVolumes` | list | `[]` | 额外 Pod 卷 |
+| `extraVolumeMounts` | list | `[]` | 额外容器挂载 |
+
+## 安全说明
+
+- Chart 以非 root 用户运行 `sagaxd`，根文件系统只读，并丢弃全部能力。
+- ServiceAccount 不挂载 API token；Broker 不调用 Kubernetes API。
+- TLS Secret 保存服务端私钥，请限制访问。

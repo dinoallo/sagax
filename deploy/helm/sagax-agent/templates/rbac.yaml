@@ -1,0 +1,62 @@
+{{- if eq .Values.credentials.mode "tokenrequest" }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "sagax-agent.credentialServiceAccountName" . }}
+  namespace: {{ include "sagax-agent.tokenNamespace" . }}
+  labels:
+    {{- include "sagax-agent.labels" . | nindent 4 }}
+    app.kubernetes.io/component: credential
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "sagax-agent.credentialBindingName" . }}
+  labels:
+    {{- include "sagax-agent.labels" . | nindent 4 }}
+    app.kubernetes.io/component: credential
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Values.credentials.clusterRole }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "sagax-agent.credentialServiceAccountName" . }}
+    namespace: {{ include "sagax-agent.tokenNamespace" . }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "sagax-agent.tokenRequestRoleName" . }}
+  namespace: {{ include "sagax-agent.tokenNamespace" . }}
+  labels:
+    {{- include "sagax-agent.labels" . | nindent 4 }}
+    app.kubernetes.io/component: agent
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - serviceaccounts/token
+    verbs:
+      - create
+    resourceNames:
+      - {{ include "sagax-agent.credentialServiceAccountName" . }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "sagax-agent.tokenRequestRoleName" . }}
+  namespace: {{ include "sagax-agent.tokenNamespace" . }}
+  labels:
+    {{- include "sagax-agent.labels" . | nindent 4 }}
+    app.kubernetes.io/component: agent
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "sagax-agent.tokenRequestRoleName" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "sagax-agent.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
