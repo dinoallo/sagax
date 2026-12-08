@@ -231,6 +231,15 @@ environment variables, so Codex sessions need no per-session setup once the
 file is in place. Review what will be written with `sagax skill print` and
 `sagax instructions` before installing.
 
+**Without the `sagax` binary.** The same two files live in
+[`skills/sagax`](../skills/sagax) in the repository, so Codex can install the
+skill straight from there (ask it to install `dinoallo/sagax`, path
+`skills/sagax`; tools that follow the `skills/<name>/SKILL.md` convention,
+such as `npx skills add dinoallo/sagax`, work too). `skills/sagax/AGENTS.md`
+is a block to paste into your own `AGENTS.md` yourself. Prefer
+`sagax skill install` when the binary is available, because it always ships
+the version that matches the CLI.
+
 ## Session isolation
 
 - Without `SAGAX_SESSION_ID`, the CLI derives a stable identifier from the

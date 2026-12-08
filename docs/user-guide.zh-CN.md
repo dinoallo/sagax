@@ -211,6 +211,13 @@ sagax instructions --write --scope user     # ~/.codex/AGENTS.md
 就位后，Codex session 不需要再做任何逐 session 的设置。安装前可以用
 `sagax skill print` 和 `sagax instructions` 先检查将要写入的内容。
 
+**不装 `sagax` 二进制。** 同样的两个文件就在仓库的
+[`skills/sagax`](../skills/sagax) 目录里，可以直接让 Codex 从仓库安装（让它安装
+`dinoallo/sagax` 的 `skills/sagax` 路径；遵循 `skills/<name>/SKILL.md` 约定的
+工具，例如 `npx skills add dinoallo/sagax`，也可以）。`skills/sagax/AGENTS.md`
+是一段需要自己粘贴进 `AGENTS.md` 的内容。有二进制时优先用
+`sagax skill install`，它写出的版本总是和 CLI 一致。
+
 ## Session 隔离
 
 - 未设置 `SAGAX_SESSION_ID` 时，CLI 根据终端设备、父进程 PID 和工作目录推导
