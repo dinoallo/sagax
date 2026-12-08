@@ -126,7 +126,7 @@ func TestServerIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.Serve(ln) }()
 	defer func() {

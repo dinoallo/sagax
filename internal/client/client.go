@@ -116,7 +116,7 @@ func (c *Client) List(ctx context.Context) ([]api.Cluster, error) {
 	if err != nil {
 		return nil, wrapTransportError(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return nil, readAPIError(resp)
 	}
@@ -143,7 +143,7 @@ func (c *Client) Credentials(ctx context.Context, name string) (*api.Credentials
 	if err != nil {
 		return nil, wrapTransportError(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return nil, readAPIError(resp)
 	}
@@ -169,7 +169,7 @@ func (c *Client) Heartbeat(ctx context.Context, hb api.HeartbeatRequest) error {
 	if err != nil {
 		return wrapTransportError(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusNoContent {
 		return nil
 	}

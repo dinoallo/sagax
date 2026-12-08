@@ -1,0 +1,11 @@
+version: "2"
+
+linters:
+  default: standard
+  settings:
+    errcheck:
+      # Printing to stdout/stderr is best-effort; the write result is unused.
+      exclude-functions:
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln

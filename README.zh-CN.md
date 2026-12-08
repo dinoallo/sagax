@@ -20,6 +20,9 @@ token）；本地 `sagax` CLI 自动发现健康集群，并把凭据写入当�
 # 1. 构建（仅依赖 Go 标准库）
 make build
 
+# 也可以直接从 GitHub Releases 下载预编译 CLI：
+# https://github.com/dinoallo/sagax/releases（推送 v* tag 自动发布，附 SHA256SUMS）
+
 # 2. 生成测试证书（BROKER_IP 必须是集群可访问的地址）
 BROKER_IP=192.168.128.103 BROKER_DNS=broker.sagax.local \
   ./deploy/certs/gen-certs.sh deploy/certs/out

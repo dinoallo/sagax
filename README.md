@@ -80,6 +80,10 @@ GOCACHE=/tmp/go-build GOPATH=/tmp/gopath make build
 
 Binaries are written to `bin/`.
 
+Prebuilt `sagax` CLI binaries for Linux, macOS, and Windows are published to
+[GitHub Releases](https://github.com/dinoallo/sagax/releases) when a `v*` tag
+is pushed. Each release includes `SHA256SUMS`.
+
 ### 2. Generate certificates
 
 Set `BROKER_IP` to an address the cluster can reach. The broker certificate

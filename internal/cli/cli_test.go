@@ -72,7 +72,7 @@ func TestSkillAndInstructionsCommands(t *testing.T) {
 	if err := os.Chdir(project); err != nil {
 		t.Fatal(err)
 	}
-	defer os.Chdir(oldWD)
+	defer func() { _ = os.Chdir(oldWD) }()
 
 	var stdout, stderr bytes.Buffer
 	if code := Run(context.Background(), []string{"skill", "print"}, &stdout, &stderr); code != ExitSuccess {
@@ -140,8 +140,8 @@ func TestUseAgainstBroker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
-	go srv.Serve(ln)
+	defer func() { _ = ln.Close() }()
+	go func() { _ = srv.Serve(ln) }()
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
@@ -243,8 +243,8 @@ func TestExecUsesInjectedKubeconfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
-	go srv.Serve(ln)
+	defer func() { _ = ln.Close() }()
+	go func() { _ = srv.Serve(ln) }()
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()

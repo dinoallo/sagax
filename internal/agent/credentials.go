@@ -347,7 +347,7 @@ func (p *tokenCredentialProvider) request(ctx context.Context) (string, time.Tim
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("call TokenRequest API: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("read TokenRequest response: %w", err)
