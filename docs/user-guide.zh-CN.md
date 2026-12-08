@@ -1,0 +1,223 @@
+# 在 Codex session 中使用 sagax
+
+本文是 Sagax 文档的一部分：快速开始见 [README](../README.zh-CN.md)，平台侧
+见[部署指南](deployment.zh-CN.md)。
+
+*读者：在已接入 sagax 的集群上运行 Codex session 或普通 shell 的用户。*
+
+`sagax` CLI 用一张短期客户端证书向 Broker 认证，这张证书由它自己通过
+`sagax login` 获取（或者使用运维方分发的静态证书文件）。它向 Broker 查询健康
+集群，并把凭据写入 `/tmp` 下**当前 session 专属**的 `KUBECONFIG`；它从不读写
+`~/.kube/config`。每个 Codex session 或 worktree 都有自己的文件。
+
+## 安装 CLI
+
+推送 `v*` tag 后，Linux、macOS、Windows 的预编译 `sagax` CLI 会发布到
+[GitHub Releases](https://github.com/dinoallo/sagax/releases)，每个版本附带
+`SHA256SUMS`。也可以用 Go 直接安装：
+
+```bash
+go install github.com/dinoallo/sagax/cmd/sagax@latest
+```
+
+或者从仓库源码构建（Go 1.23+，仅依赖标准库）：
+
+```bash
+make build-cli   # 输出 bin/sagax；Windows 加 EXT=.exe
+```
+
+用 `sagax version` 确认安装成功，然后登录（下一节）。
+
+## 登录
+
+向 Broker 运维方索取 Broker URL 和一次性签发 token（Broker 必须开启证书签发，
+见[证书签发](deployment.zh-CN.md#证书签发)）。token 从环境变量读取，不会进入 argv 或 shell
+history：
+
+```bash
+read -rs SAGAX_ENROLL_TOKEN && export SAGAX_ENROLL_TOKEN
+sagax login https://192.168.128.103:8443
+unset SAGAX_ENROLL_TOKEN
+```
+
+`sagax login` 在本地生成私钥，向 `POST /v1/enroll` 提交证书签名请求，用签发
+出来的身份向 Broker 验证一次，然后保存：
+
+- `~/.config/sagax/identity/client.key`、`client.crt` 和 `ca.crt`（权限
+  `0600`）；
+- `~/.config/sagax/config.json`，包含 `broker_url`、`identity_dir`、`ca_file`、
+  `cert_file` 和 `key_file`，之后所有命令都不需要任何参数。
+
+证书在进入生命周期最后三分之一时自动续期，续期只使用证书本身，不需要 token。
+`sagax logout` 删除保存的身份；不带 token 的 `sagax login` 只校验已有身份。
+
+**静态证书（break-glass）。** 如果运维方分发的是 `ca.crt`、`cli.crt` 和
+`cli.key`，在 `~/.config/sagax/config.json` 里指向它们（`ca_file`、`cert_file`、
+`key_file`），或者 export `SAGAX_CA_FILE`、`SAGAX_CERT_FILE` 和
+`SAGAX_KEY_FILE`；见[配置文件](#配置文件)和[环境变量](#环境变量)。静态证书
+方式继续可用；证书签发只是多了一种获取客户端身份的方式。
+
+## 在 session 中使用
+
+1. **发现。** `sagax ls --json` 返回所有已注册集群及其 `status`、`labels`、
+   `summary`、`namespace`、`capabilities`。只有 `status == "healthy"` 的集群
+   可用。
+2. **按名称选择集群。**
+3. **执行命令。** `sagax exec <cluster> -- <command>` 会把 session 的
+   `KUBECONFIG` 注入到一个子进程。要在同一个 shell 中执行多条命令，可以 export
+   `sagax use <cluster> --print-path` 打印的路径。
+
+```bash
+sagax ls --json
+sagax exec a -- kubectl get nodes
+
+# 在同一个 shell 中对同一集群执行多条命令
+export KUBECONFIG="$(sagax use a --print-path)"
+kubectl get pods -A
+```
+
+如果集群处于 `stale` 或 `offline` 状态，`use` 和 `exec` 会以退出码 `3` 退出，
+并打印一个列出健康集群的 JSON 错误。不要重试，直接换一个集群。退出码 `4`
+表示这台机器没有可用的客户端身份：向运维方索取一次性 token 并执行
+`sagax login`，不要重试（见[退出码](#退出码)）。
+
+## CLI 约定
+
+标准输出是机器可读的；供人阅读的诊断信息走 stderr。
+
+| 命令 | 行为 |
+|------|------|
+| `sagax login [url] [--token T]` | 用一次性 token 换取客户端证书，写入身份目录和 `config.json` |
+| `sagax logout` | 删除保存的客户端身份 |
+| `sagax token new [--ttl T] [--max-uses N] [--subject NAME] [--ca F] [--out F]` | 仅运维：离线生成一次性签发 token，不访问 Broker |
+| `sagax ls [--json]` | `GET /v1/clusters`；非 TTY 默认输出紧凑 JSON |
+| `sagax discover [--json]` | `ls` 的别名 |
+| `sagax use <cluster> [--print-path]` | 校验集群 `healthy`，写入 `/tmp/sagax-<session>-<cluster>/kubeconfig`（`0600`），打印路径 |
+| `sagax exec <cluster> -- <cmd...>` | 健康检查、临时 kubeconfig、注入 `KUBECONFIG`、透传子进程退出码 |
+| `sagax skill install [--scope user\|project]` | 写入内嵌的 `SKILL.md` |
+| `sagax skill print` | 打印内嵌的 `SKILL.md` |
+| `sagax instructions [--scope user\|project] [--write]` | 打印或写入内嵌的 `AGENTS.md` 约定 |
+| `sagax version` | 打印版本号 |
+
+### 配置文件
+
+CLI 支持从可选的 JSON 配置文件读取连接参数，同一用户下的所有 shell 和 Codex
+session 都会读到同一份配置：
+
+- 默认路径：`$XDG_CONFIG_HOME/sagax/config.json`，未设置 `XDG_CONFIG_HOME`
+  时为 `~/.config/sagax/config.json`。
+- 使用 `--config <path>` 或 `SAGAX_CONFIG_FILE` 指定其他文件。
+- 文件内的相对路径相对于配置文件所在目录解析，`~` 会展开为用户主目录。
+- 未知字段会被拒绝，避免拼写错误被静默忽略。
+- 默认文件不存在没有问题；显式指定的文件不存在则报错。
+
+```json
+{
+  "broker_url": "https://broker.example.com:8443",
+  "identity_dir": "~/.config/sagax/identity",
+  "ca_file": "~/.config/sagax/identity/ca.crt",
+  "cert_file": "~/.config/sagax/identity/client.crt",
+  "key_file": "~/.config/sagax/identity/client.key",
+  "server_name": "broker.example.com",
+  "timeout": "10s"
+}
+```
+
+`identity_dir` 可选：设置后，`ca_file`、`cert_file`、`key_file` 默认指向该目录
+下的 `ca.crt`、`client.crt`、`client.key`。`sagax login` 会写全部四个字段。
+如果使用静态证书，把 `ca_file`、`cert_file`、`key_file` 指向运维方分发的文件
+即可。
+
+优先级：**命令行参数 > 环境变量 > 配置文件 > 内置默认值**。`SAGAX_SESSION_ID`
+和 `SAGAX_CACHE_TTL` 只支持环境变量，不从配置文件读取。配置文件只存放路径和
+URL，不存放私钥内容；`client.key`（或静态的 `cli.key`）放在仓库之外并保持
+`0600` 权限。`http://` 的
+`broker_url` 只有配合 `"insecure": true` 才会被接受，见
+[明文模式（仅用于测试）](deployment.zh-CN.md#明文模式仅用于测试)。
+
+配置文件位于用户主目录下，因此同一用户启动的每个 Codex session（包括不同
+worktree 中的 session）都能读到。如果 session 运行在容器里、`HOME` 或
+`XDG_CONFIG_HOME` 与宿主机不同，就读不到宿主机上的文件，此时用
+`SAGAX_CONFIG_FILE` 指向一个它能访问的路径。
+
+### 环境变量
+
+| 变量 | 作用 |
+|------|------|
+| `SAGAX_CONFIG_FILE` | CLI 配置文件（默认 `~/.config/sagax/config.json`） |
+| `SAGAX_INSECURE` | 允许不带客户端证书访问明文 `http://` Broker（仅用于测试） |
+| `SAGAX_ENROLL_TOKEN` | `sagax login` 读取的一次性签发 token（避免 token 进入 argv） |
+| `SAGAX_IDENTITY_DIR` | 签发客户端身份的存放目录（默认 `~/.config/sagax/identity`） |
+| `SAGAX_IDENTITY_NAME` | `sagax login` 使用的证书 CN（默认 `user@hostname`） |
+| `SAGAX_TOKEN_TTL` | `sagax token new` 的默认有效期（仅运维；默认 `24h`） |
+| `SAGAX_BROKER_URL` | Broker 基础 URL（`https://...`） |
+| `SAGAX_CA_FILE` | CA 证书包 |
+| `SAGAX_CERT_FILE` | CLI 客户端证书 |
+| `SAGAX_KEY_FILE` | CLI 客户端私钥 |
+| `SAGAX_TLS_SERVER_NAME` | 可选的 TLS server name 覆盖 |
+| `SAGAX_TIMEOUT` | 请求超时（默认 `10s`） |
+| `SAGAX_SESSION_ID` | 可选的显式 session 标识 |
+| `SAGAX_CACHE_TTL` | 未变化的 session kubeconfig 复用窗口（默认 `5m`） |
+
+```bash
+export SAGAX_BROKER_URL=https://192.168.128.103:8443
+export SAGAX_CA_FILE=~/.sagax/ca.crt
+export SAGAX_CERT_FILE=~/.sagax/cli.crt
+export SAGAX_KEY_FILE=~/.sagax/cli.key
+
+sagax ls --json   # 管道中输出紧凑 JSON，TTY 中输出人类可读表格
+```
+
+如果未设置 `SAGAX_SESSION_ID`，CLI 会根据终端设备、父进程 PID 和工作目录推导出
+一个稳定的标识。因此即使由同一个工具启动，两个 worktree 也会得到各自独立的路径。
+
+### 退出码
+
+| 退出码 | 含义 | 建议动作 |
+|--------|------|----------|
+| `0` | 成功（集群 healthy、凭据就绪或子命令成功） | 继续 |
+| `1` | 通用运行错误（参数非法、mTLS/网络失败、Broker 错误、本地错误） | 查看 stderr，检查证书和 Broker 连通性 |
+| `2` | 目标集群不存在（HTTP 404） | 读取错误 JSON 中的 `healthy_clusters` 并核对名称 |
+| `3` | 目标集群不可用（`stale` / `offline`，HTTP 409） | 熔断，禁止重试，提示 `last_seen_at` 和 `healthy_clusters` |
+| `3` | 凭据尚未上报（`credentials_unavailable`，HTTP 409） | 集群是健康的；Agent 会在重发间隔内重新上报 kubeconfig，稍后重试或重启该集群的 Agent |
+| `4` | 未认证（没有客户端身份、证书过期或 HTTP 401） | 向运维方索取一次性 token 并执行 `sagax login`，不要重试 |
+
+`sagax exec` 会原样透传子进程退出码。缺少或过期的客户端身份会在 stderr 中
+报告，并附带一条可直接执行的 `sagax login` 命令。
+
+## Codex skill 与规则
+
+CLI 内嵌了一份 Skill 和一份 `AGENTS.md` 约定，用来教会 Codex 上面的流程：先发现、
+只用 `healthy` 集群、遇到退出码 `3`（集群不可用）和 `4`（没有客户端身份：
+索取一次性 token，不要重试）就停止、永远不碰 `~/.kube/config`。
+
+```bash
+sagax skill print                           # 查看内嵌的 SKILL.md
+sagax skill install --scope project         # 默认：.agents/skills/sagax/SKILL.md
+sagax skill install --scope user            # ~/.codex/skills/sagax/SKILL.md
+
+sagax instructions                          # 打印 AGENTS.md 约定
+sagax instructions --write --scope project  # 写入当前目录的 AGENTS.md 块
+sagax instructions --write --scope user     # ~/.codex/AGENTS.md
+```
+
+- `--scope project`（默认）写入当前目录，所以要在启动 Codex 的仓库里执行。写入
+  的内容包裹在 `<!-- sagax:begin -->` / `<!-- sagax:end -->` 标记之间，重复执行
+  只会替换已有 `AGENTS.md` 中的这一块。
+- `--scope user` 写入 `~/.codex`，对该用户的所有 Codex session 生效。只有在你
+  接受修改 `~/.codex` 时才使用它。
+
+连接参数来自 `~/.config/sagax/config.json` 或 `SAGAX_*` 环境变量，因此配置文件
+就位后，Codex session 不需要再做任何逐 session 的设置。安装前可以用
+`sagax skill print` 和 `sagax instructions` 先检查将要写入的内容。
+
+## Session 隔离
+
+- 未设置 `SAGAX_SESSION_ID` 时，CLI 根据终端设备、父进程 PID 和工作目录推导
+  稳定的标识，因此即使由同一个工具启动，两个 worktree 也会得到各自独立的文件。
+- kubeconfig 位于 `/tmp/sagax-<session>-<cluster>/kubeconfig`（目录 `0700`，
+  文件 `0600）。`~/.kube/config` 永远不会被读写。
+- `SAGAX_CACHE_TTL`（默认 `5m`）：未变化的 session kubeconfig 会被原地保留，
+  而不是每次 `sagax use` 都重写；但每次仍会向 Broker 查询集群状态。
+- `sagax exec` 不会把 `SAGAX_ENROLL_TOKEN` 传给子进程。
+- 不要把 session kubeconfig 复制进仓库，也不要打印到日志里。
