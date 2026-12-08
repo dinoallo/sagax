@@ -172,6 +172,11 @@ func filteredEnv() []string {
 		if strings.HasPrefix(kv, "KUBECONFIG=") || strings.HasPrefix(kv, "SAGAX_CLUSTER=") {
 			continue
 		}
+		// The enrollment token is a credential for this process only; never
+		// leak it into kubectl or any other child.
+		if strings.HasPrefix(kv, "SAGAX_ENROLL_TOKEN=") {
+			continue
+		}
 		env = append(env, kv)
 	}
 	return env

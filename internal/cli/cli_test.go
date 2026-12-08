@@ -148,12 +148,12 @@ func TestUseAgainstBroker(t *testing.T) {
 		_ = srv.Shutdown(ctx)
 	}()
 
-	client, err := newClient(&Options{
-		BrokerURL: "https://" + ln.Addr().String(),
-		CAFile:    bundle.CAFile,
-		CertFile:  bundle.ClientCertFile,
-		KeyFile:   bundle.ClientKeyFile,
-		Timeout:   time.Second,
+	client, err := brokerclient.New(brokerclient.Config{
+		BaseURL:  "https://" + ln.Addr().String(),
+		CAFile:   bundle.CAFile,
+		CertFile: bundle.ClientCertFile,
+		KeyFile:  bundle.ClientKeyFile,
+		Timeout:  time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -250,12 +250,12 @@ func TestExecUsesInjectedKubeconfig(t *testing.T) {
 		defer cancel()
 		_ = srv.Shutdown(ctx)
 	}()
-	client, err := newClient(&Options{
-		BrokerURL: "https://" + ln.Addr().String(),
-		CAFile:    bundle.CAFile,
-		CertFile:  bundle.ClientCertFile,
-		KeyFile:   bundle.ClientKeyFile,
-		Timeout:   time.Second,
+	client, err := brokerclient.New(brokerclient.Config{
+		BaseURL:  "https://" + ln.Addr().String(),
+		CAFile:   bundle.CAFile,
+		CertFile: bundle.ClientCertFile,
+		KeyFile:  bundle.ClientKeyFile,
+		Timeout:  time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)

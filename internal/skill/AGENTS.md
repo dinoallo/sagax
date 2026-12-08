@@ -25,3 +25,8 @@
    commit one, and never copy one into a repository or worktree. Sagax writes
    session files under `/tmp/sagax-<session>-<cluster>/kubeconfig` with mode
    `0600`.
+6. **Stop on exit code 4.** A `sagax` command that exits `4` means this
+   machine has no usable client identity. Ask the user for a one-time
+   enrollment token and run `SAGAX_ENROLL_TOKEN=<token> sagax login
+   <broker-url>`. Do not retry the command, do not guess credentials, and
+   never print or log the token.

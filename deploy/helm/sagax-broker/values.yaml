@@ -55,12 +55,48 @@ service:
 
 # mTLS material. Either point existingSecret at a Secret with the keys
 # ca.crt, tls.crt and tls.key, or provide PEM values inline (for example with
-# --set-file). The CA must also sign the agent and CLI client certificates.
+# --set-file). The CA must also sign the agent client certificates.
+#
+# tls.caKey is the CA private key. It is only needed when enrollment.enabled
+# is true, because sagaxd signs short-lived CLI client certificates with it.
+# When using tls.existingSecret, the Secret must contain a ca.key key too.
 tls:
   existingSecret: ""
   ca: ""
+  caKey: ""
   cert: ""
   key: ""
+
+# Certificate enrollment. When enabled, the sagax CLI can obtain a
+# short-lived client certificate with `sagax login` instead of being handed
+# ca.crt, cli.crt and cli.key by an operator.
+#
+# Two authentication methods can be enabled at the same time:
+#   - kubernetes: a `kubectl create token` ServiceAccount token is validated
+#     through the TokenReview API. This needs the broker ServiceAccount token
+#     and a ClusterRole that can create tokenreviews.
+#   - tokenSecret: a Secret containing a JSON file of one-time token records
+#     generated with `sagax token new`.
+enrollment:
+  enabled: false
+  # Lifetime of issued client certificates.
+  certTTL: 24h
+  # Name of a Secret that contains the token file. The file is mounted at
+  # /etc/sagax/enroll/tokens.json and reloaded when the Secret changes.
+  tokenSecret: ""
+  # Key inside tokenSecret.
+  tokenKey: tokens.json
+  kubernetes:
+    enabled: false
+    # ServiceAccount that CLI users present a token for. The chart creates it
+    # in the release namespace; it needs no permissions of its own.
+    serviceAccountName: sagax-enroller
+    # Audience required by the TokenReview check. `kubectl create token` must
+    # pass the same value with --audience.
+    audience: sagax-enroll
+    # Kubernetes groups that are allowed to mint enrollment tokens for the
+    # ServiceAccount above. Empty means only cluster admins can do it.
+    issuerGroups: []
 
 # INSECURE: serve plaintext HTTP without mTLS. For testing only. The Service
 # listens on all interfaces, so enabling it also requires allowNonLoopback,

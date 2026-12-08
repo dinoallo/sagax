@@ -27,6 +27,24 @@ NodePort or LoadBalancer if agents run in other clusters.
 Verify the rollout:
   kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ include "sagax-broker.fullname" . }}
 
+{{- if .Values.enrollment.enabled }}
+Certificate enrollment is enabled. CLI users run:
+  SAGAX_ENROLL_TOKEN=<token> sagax login {{ include "sagax-broker.scheme" . }}://<broker-address>:{{ .Values.service.port }}
+
+{{- if .Values.enrollment.kubernetes.enabled }}
+Mint a 15-minute enrollment token with kubectl:
+  kubectl -n {{ .Release.Namespace }} create token {{ .Values.enrollment.kubernetes.serviceAccountName }} \
+    --audience {{ .Values.enrollment.kubernetes.audience }} --duration 15m
+{{- end }}
+{{- if .Values.enrollment.tokenSecret }}
+One-time tokens can also be minted locally and applied to the
+{{ .Values.enrollment.tokenSecret }} Secret:
+  sagax token new --ttl 1h --subject alice --ca ca.crt --out tokens.json
+  kubectl -n {{ .Release.Namespace }} create secret generic {{ .Values.enrollment.tokenSecret }} \
+    --from-file={{ .Values.enrollment.tokenKey }}=tokens.json --dry-run=client -o yaml | kubectl apply -f -
+{{- end }}
+{{- end }}
+
 {{- if .Values.insecure.enabled }}
 Next, install the sagax-agent chart in every managed cluster. It needs:
   - broker.url pointing at this Service over http://

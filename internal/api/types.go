@@ -10,6 +10,7 @@ const (
 	PathClusters   = "/v1/clusters"
 	PathCredential = "/v1/clusters/"
 	PathSuffix     = "/credentials"
+	PathEnroll     = "/v1/enroll"
 
 	StatusHealthy = "healthy"
 	StatusStale   = "stale"
@@ -24,6 +25,10 @@ const (
 	ErrorCredentialsMissing = "credentials_unavailable"
 	ErrorInvalidRequest     = "invalid_request"
 	ErrorInvalidKubeconfig  = "invalid_kubeconfig"
+	ErrorUnauthorized       = "unauthorized"
+	ErrorEnrollRejected     = "enrollment_rejected"
+	ErrorInvalidCSR         = "invalid_csr"
+	ErrorNotFound           = "not_found"
 )
 
 // HeartbeatRequest is the payload sent by sagax-agent.
@@ -64,6 +69,25 @@ type Credentials struct {
 	Capabilities []string  `json:"capabilities"`
 	LastSeenAt   time.Time `json:"last_seen_at"`
 	Kubeconfig   string    `json:"kubeconfig"`
+}
+
+// EnrollRequest asks sagaxd to sign a client certificate. The CSR is
+// authenticated either by a one-time enrollment token or by the client
+// certificate already presented during the TLS handshake (renewal).
+type EnrollRequest struct {
+	CSRPEM  string `json:"csr_pem"`
+	Subject string `json:"subject,omitempty"`
+}
+
+// EnrollResponse is the result of a successful enrollment.
+type EnrollResponse struct {
+	// CertificatePEM contains the issued client certificate and its chain.
+	CertificatePEM string `json:"certificate_pem"`
+	// CAPEM is the CA that signed the certificate. Clients use it as the
+	// trust anchor for subsequent broker connections.
+	CAPEM     string    `json:"ca_pem"`
+	Subject   string    `json:"subject"`
+	ExpiresAt time.Time `json:"expires_at"`
 }
 
 // Error is the actionable JSON error payload returned by sagaxd.

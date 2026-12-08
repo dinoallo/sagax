@@ -48,6 +48,10 @@ The local `sagax` CLI discovers healthy clusters and materializes a
 - **mTLS everywhere**: TLS 1.3, client certificates required, HTTP/2
   connection reuse. An explicit `--insecure` opt-in enables plaintext for
   isolated test setups.
+- **Certificate enrollment**: CLI users run `sagax login` with a one-time
+  token (or a `kubectl create token` ServiceAccount token validated through
+  TokenReview) and receive a short-lived client certificate that is renewed
+  automatically. No long-lived client certificate has to be distributed.
 - **Session isolation**: every CLI session gets its own directory
   `/tmp/sagax-<session>-<cluster>/` with mode `0700` and a `0600` kubeconfig.
   `~/.kube/config` is never touched.
@@ -107,10 +111,10 @@ Generated files:
 
 | File | Used by | Mode |
 |------|---------|------|
-| `ca.crt`, `ca.key` | broker trust anchor, agent/CLI roots | `0644`, `0600` |
+| `ca.crt`, `ca.key` | broker trust anchor, agent roots; `ca.key` also signs enrolled CLI certificates | `0644`, `0600` |
 | `broker.crt`, `broker.key` | `sagaxd` server certificate | `0644`, `0600` |
 | `agent.crt`, `agent.key` | `sagax-agent` client certificate | `0644`, `0600` |
-| `cli.crt`, `cli.key` | `sagax` CLI client certificate | `0644`, `0600` |
+| `cli.crt`, `cli.key` | static `sagax` CLI client certificate (optional; enrollment is recommended) | `0644`, `0600` |
 
 ### 3. Run the broker
 
@@ -130,6 +134,8 @@ docker run -d --name sagax-broker --network host \
   --listen 192.168.128.103:8443 \
   --ca /certs/ca.crt --cert /certs/broker.crt --key /certs/broker.key \
   --state-file /state/state.json \
+  --enroll --ca-key /certs/ca.key \
+  --enroll-token-file /state/tokens.json --enroll-state-file /state/enroll-state.json \
   --stale-after 60s --offline-after 300s
 ```
 
@@ -142,6 +148,9 @@ Or run the binary directly:
   --cert deploy/certs/out/broker.crt \
   --key deploy/certs/out/broker.key \
   --state-file deploy/runtime/state.json \
+  --enroll --ca-key deploy/certs/out/ca.key \
+  --enroll-token-file deploy/runtime/tokens.json \
+  --enroll-state-file deploy/runtime/enroll-state.json \
   --stale-after 60s --offline-after 300s
 ```
 
@@ -229,14 +238,31 @@ Optional settings: `TOKEN_EXPIRATION` (default `1h`, Kubernetes minimum
 `10m`), `TOKEN_REFRESH_BEFORE` (default half the lifetime),
 `TOKEN_AUDIENCES`, and `TOKEN_SERVICE_ACCOUNT`.
 
-### 7. Use the CLI
+### 7. Enroll the CLI (recommended)
+
+Generate a one-time token. The token embeds the SHA-256 of `ca.crt`, so the
+CLI does not need a CA file on its first connection.
 
 ```bash
-export SAGAX_BROKER_URL=https://192.168.128.103:8443
-export SAGAX_CA_FILE=$PWD/deploy/certs/out/ca.crt
-export SAGAX_CERT_FILE=$PWD/deploy/certs/out/cli.crt
-export SAGAX_KEY_FILE=$PWD/deploy/certs/out/cli.key
+./bin/sagax token new --ttl 1h --subject alice \
+  --ca deploy/certs/out/ca.crt --out deploy/runtime/tokens.json
+```
 
+Hand the printed `token:` value to the user (Slack, 1Password, ...). The user
+runs one command; the token is read from the environment so it never reaches
+argv or shell history:
+
+```bash
+read -rs SAGAX_ENROLL_TOKEN && export SAGAX_ENROLL_TOKEN
+sagax login https://192.168.128.103:8443
+```
+
+`sagax login` generates a private key locally, sends a certificate signing
+request, and stores the issued certificate under
+`~/.config/sagax/identity/` (mode `0600`). It also writes
+`~/.config/sagax/config.json`, so every later command works with no flags:
+
+```bash
 # Compact JSON in a pipe; human table in a TTY.
 sagax ls --json
 
@@ -252,6 +278,27 @@ sagax skill print
 sagax skill install --scope project
 sagax instructions --scope project
 ```
+
+The certificate is renewed automatically when it enters the last third of its
+lifetime, using the existing certificate and no token. When it has already
+expired, commands exit with code `4` and print the `sagax login` hint.
+See [Certificate enrollment](#certificate-enrollment) for the Kubernetes
+ServiceAccount method and the security properties.
+
+<details>
+<summary>Alternative: static CLI certificates (break-glass)</summary>
+
+```bash
+export SAGAX_BROKER_URL=https://192.168.128.103:8443
+export SAGAX_CA_FILE=$PWD/deploy/certs/out/ca.crt
+export SAGAX_CERT_FILE=$PWD/deploy/certs/out/cli.crt
+export SAGAX_KEY_FILE=$PWD/deploy/certs/out/cli.key
+```
+
+Static certificates keep working unchanged; enrollment only adds another way
+to obtain a client identity.
+
+</details>
 
 Connection settings can also live in `~/.config/sagax/config.json` instead of
 environment variables; see [Configuration file](#configuration-file).
@@ -274,8 +321,11 @@ the full guide, including the `file` credential mode.
 helm upgrade --install sagax-broker deploy/helm/sagax-broker \
   --namespace sagax-system --create-namespace \
   --set-file tls.ca=deploy/certs/out/ca.crt \
+  --set-file tls.caKey=deploy/certs/out/ca.key \
   --set-file tls.cert=deploy/certs/out/broker.crt \
   --set-file tls.key=deploy/certs/out/broker.key \
+  --set enrollment.enabled=true \
+  --set enrollment.kubernetes.enabled=true \
   --set persistence.enabled=true
 
 # Agent (each managed cluster)
@@ -303,6 +353,64 @@ Run `make helm-lint` to lint both charts, and `make helm-test` to render them wi
   TCP/TLS passthrough Ingress (for example Traefik TLSRoute or Istio TCP
   routing) and certificate SANs for the Ingress hostname. Until then, use
   NodePort or LoadBalancer.
+
+## Certificate enrollment
+
+Every `https://` connection still requires mTLS. Enrollment only changes how
+a CLI user obtains the client certificate, replacing three operator-issued
+files with a one-time credential.
+
+```text
+operator                             user / sagax CLI                sagaxd
+   |                                        |                          |
+   | sagax token new --ca ca.crt            |                          |
+   |   -> sagax1.<id>.<secret>.<ca-pin>     |                          |
+   |---------------------------------------->|                          |
+   |                                        | POST /v1/enroll          |
+   |                                        |   X-Sagax-Enroll-Token   |
+   |                                        |   csr_pem                |
+   |                                        |------------------------->|
+   |                                        |                          | sha256(secret) == hash
+   |                                        |                          | sign with ca.key
+   |                                        |<-- certificate_pem, ca ---|
+   |                                        | write ~/.config/sagax    |
+   |                                        | verify GET /v1/clusters  |
+```
+
+**Tokens.** `sagax token new` prints the token once and writes only its
+SHA-256 to the token file. Tokens have a TTL and a `--max-uses` limit (default
+`1`); use counters are persisted with `--enroll-state-file`. The token also
+carries the SHA-256 of the CA certificate, so the first connection pins the
+broker without a separate CA file. The token file is reloaded when it changes,
+which makes a mounted Kubernetes Secret work without a restart.
+
+**Kubernetes ServiceAccount tokens.** For a broker running in Kubernetes,
+enable `--enroll-kubernetes` and mint tokens with the API server itself:
+
+```bash
+kubectl -n sagax-system create token sagax-enroller \
+  --audience sagax-enroll --duration 15m
+```
+
+The user passes that token to `sagax login`. The broker validates it through
+the TokenReview API and checks the ServiceAccount name and audience. No
+long-lived secret exists in the cluster, and `enrollment.kubernetes.issuerGroups`
+can delegate token minting to a team without granting cluster-admin.
+
+**Renewal.** When a certificate enters the last third of its lifetime, the CLI
+renews it through `POST /v1/enroll` using the certificate itself. The broker
+only accepts certificates that carry the enrollment marker and are inside the
+renewal window, and it refuses subject changes, so a valid identity cannot
+mint a certificate for somebody else. Agent certificates are rejected.
+
+**Exit code 4 (`not authenticated`).** No usable identity, an expired
+certificate, or a broker `401`. The CLI prints a `sagax login` command with
+the broker URL; agents should ask the operator for a token instead of
+retrying.
+
+**Revocation.** Stop the token, or let the certificate expire. With a 24h
+TTL a revoked certificate lives at most 24h; shorten `--enroll-cert-ttl` for a
+smaller window.
 
 ## Insecure plaintext mode (testing only)
 
@@ -349,6 +457,9 @@ Standard output is machine-readable. Human diagnostics go to stderr.
 
 | Command | Behavior |
 |---------|----------|
+| `sagax login [url] [--token T]` | Exchanges a one-time token for a client certificate, writes the identity directory and `config.json` |
+| `sagax logout` | Deletes the stored client identity |
+| `sagax token new [--ttl T] [--ca F] [--out F]` | Mints a one-time enrollment token without contacting the broker |
 | `sagax ls [--json]` | `GET /v1/clusters`; non-TTY defaults to compact JSON |
 | `sagax discover [--json]` | Alias for `ls` |
 | `sagax use <cluster> [--print-path]` | Validates `healthy`, writes `/tmp/sagax-<session>-<cluster>/kubeconfig` (`0600`), prints the path |
@@ -374,13 +485,18 @@ running as the same user picks up the same connection settings.
 ```json
 {
   "broker_url": "https://broker.example.com:8443",
-  "ca_file": "~/.sagax/ca.crt",
-  "cert_file": "~/.sagax/cli.crt",
-  "key_file": "~/.sagax/cli.key",
+  "identity_dir": "~/.config/sagax/identity",
+  "ca_file": "~/.config/sagax/identity/ca.crt",
+  "cert_file": "~/.config/sagax/identity/client.crt",
+  "key_file": "~/.config/sagax/identity/client.key",
   "server_name": "broker.example.com",
   "timeout": "10s"
 }
 ```
+
+`identity_dir` is optional: when it is set, `ca_file`, `cert_file` and
+`key_file` default to `ca.crt`, `client.crt` and `client.key` inside it.
+`sagax login` writes all four fields.
 
 Precedence: **flags > environment variables > config file > built-in defaults**.
 `SAGAX_SESSION_ID` and `SAGAX_CACHE_TTL` are environment-only and are not read
@@ -400,6 +516,9 @@ container) will not; point `SAGAX_CONFIG_FILE` at a path it can read instead.
 |----------|---------|
 | `SAGAX_CONFIG_FILE` | CLI configuration file (default `~/.config/sagax/config.json`) |
 | `SAGAX_INSECURE` | Allow a plaintext `http://` broker without client certificates (testing only) |
+| `SAGAX_ENROLL_TOKEN` | One-time enrollment token read by `sagax login` (keeps the token out of argv) |
+| `SAGAX_IDENTITY_DIR` | Directory for the enrolled client identity (default `~/.config/sagax/identity`) |
+| `SAGAX_IDENTITY_NAME` | Certificate common name used by `sagax login` (default `user@hostname`) |
 | `SAGAX_BROKER_URL` | Broker base URL (`https://...`) |
 | `SAGAX_CA_FILE` | CA bundle |
 | `SAGAX_CERT_FILE` | CLI client certificate |
@@ -421,8 +540,11 @@ get independent paths even when launched by the same tool.
 | `1` | General runtime error (invalid arguments, mTLS/network failure, broker error, local failure) | Inspect stderr; check certificates and broker connectivity |
 | `2` | Target cluster not found (HTTP 404) | Read `healthy_clusters` from the error JSON and check the name |
 | `3` | Target cluster unavailable (`stale` / `offline`, HTTP 409) | Circuit-break; do not retry; report `last_seen_at` and `healthy_clusters` |
+| `4` | Not authenticated (no identity, expired certificate, or HTTP 401) | Ask the operator for an enrollment token and run `sagax login`; do not retry |
 
-`sagax exec` passes the child's exit code through unchanged.
+`sagax exec` passes the child's exit code through unchanged. A missing or
+expired client identity is reported on stderr together with a ready-to-run
+`sagax login` command.
 
 ## Agent credential modes
 
@@ -461,10 +583,49 @@ agent restart. Until then `sagax use` fails with `credentials_unavailable`.
 
 ## HTTP API
 
-All endpoints require a client certificate signed by the broker CA. TLS 1.3 is
-the minimum version. JSON is used for requests and responses. The only
-exception is the explicit `sagaxd --insecure` test mode, which serves the same
-API over plaintext without client authentication.
+All endpoints except `POST /v1/enroll` require a client certificate signed by
+the broker CA. TLS 1.3 is the minimum version. JSON is used for requests and
+responses. The only exception is the explicit `sagaxd --insecure` test mode,
+which serves the same API over plaintext without client authentication.
+
+### `POST /v1/enroll`
+
+Only present when `sagaxd --enroll` is enabled. Exchanges an enrollment
+credential for a short-lived client certificate. The request body is a PEM
+certificate signing request:
+
+```json
+{
+  "csr_pem": "-----BEGIN CERTIFICATE REQUEST-----\n...\n-----END CERTIFICATE REQUEST-----\n",
+  "subject": "alice"
+}
+```
+
+Authentication, tried in this order:
+
+1. **Existing client certificate** (renewal): the TLS peer certificate must
+   carry the `OU=enrolled` marker and be inside the last third of its
+   lifetime. The subject cannot change.
+2. `X-Sagax-Enroll-Token: <token>`: a one-time token from
+   `sagax token new`.
+3. `Authorization: Bearer <jwt>`: a Kubernetes ServiceAccount token validated
+   through the TokenReview API (requires `--enroll-kubernetes`).
+
+Responses:
+
+```json
+{
+  "certificate_pem": "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----\n",
+  "ca_pem": "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----\n",
+  "subject": "alice",
+  "expires_at": "2026-12-09T20:05:00Z"
+}
+```
+
+`401 Unauthorized` with `{"error":"unauthorized","message":"..."}` when the
+credential is missing, expired, already used, or the certificate is outside
+its renewal window. `400 Bad Request` with `error: "invalid_csr"` when the CSR
+is malformed, uses an unsupported key, or fails signature verification.
 
 ### `POST /v1/agents/heartbeat`
 
@@ -566,6 +727,18 @@ three intervals are configurable with `--stale-after`, `--offline-after`, and
   to `1h` and are rotated at half-life.
 - A tokenrequest kubeconfig embeds the cluster CA. The external API server
   certificate must chain to that CA.
+- Enrollment is disabled unless `sagaxd --enroll` is set. Enabling it makes
+  `ca.key` available to the broker process, so the pod is effectively the CA:
+  keep the existing non-root, read-only-rootfs, no-capabilities security
+  context and protect the `tls` Secret. A dedicated enrollment CA is a
+  possible hardening step.
+- Enrollment tokens are stored as SHA-256 only, expire, and default to one
+  use. Use `--enroll-state-file` with a PVC so the use counter survives a
+  broker restart. The token may embed the CA fingerprint; treat it as a
+  bearer credential for its short lifetime.
+- Issued client certificates are client-auth-only, non-CA, carry the
+  `OU=enrolled` marker, and cannot be used to renew outside the last third of
+  their lifetime. Renewal cannot change the subject.
 - `sagax skill install --scope user` writes to `~/.codex/skills/sagax/`; use
   `--scope project` (the default) if you do not want to modify `~/.codex`.
 - `sagax instructions --write --scope user` writes to `~/.codex/AGENTS.md`;
@@ -604,10 +777,11 @@ The script verifies:
 ```text
 cmd/                 sagaxd, sagax-agent, and sagax binaries
 internal/api/        shared JSON contracts
-internal/broker/     registry, status machine, mTLS HTTP server
+internal/broker/     registry, status machine, mTLS HTTP server, enrollment endpoint
 internal/agent/      heartbeat reporter, kubeconfig rewriting, TokenRequest minting
 internal/client/     shared mTLS HTTP/2 client
-internal/cli/        CLI, session isolation, skill/instructions writers
+internal/cli/        CLI, session isolation, login/logout, skill/instructions writers
+internal/identity/   enrollment tokens, TokenReview, CSR validation, certificate issuance
 internal/skill/      embedded SKILL.md and AGENTS.md
 internal/testutil/   test certificate generation
 deploy/certs/        certificate generation script

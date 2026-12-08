@@ -117,8 +117,11 @@ API_SERVER=https://192.168.129.28:6443 \
 helm upgrade --install sagax-broker deploy/helm/sagax-broker \
   --namespace sagax-system --create-namespace \
   --set-file tls.ca=deploy/certs/out/ca.crt \
+  --set-file tls.caKey=deploy/certs/out/ca.key \
   --set-file tls.cert=deploy/certs/out/broker.crt \
   --set-file tls.key=deploy/certs/out/broker.key \
+  --set enrollment.enabled=true \
+  --set enrollment.kubernetes.enabled=true \
   --set persistence.enabled=true
 
 # Agent（每个被管理集群）
@@ -183,14 +186,31 @@ Helm 部署时，Broker chart 设置 `insecure.enabled=true` 和
   server 依旧会被拒绝。
 - 明文模式会以明文传输集群管理员凭据，切勿在隔离的测试环境之外开启。
 
-## CLI 使用
+## 证书签发（推荐）
+
+`https://` 连接始终要求 mTLS。证书签发只改变 CLI 获取客户端证书的方式：把
+「向运维讨三个文件」变成「一条一次性凭据 + 一条命令」。
 
 ```bash
-export SAGAX_BROKER_URL=https://192.168.128.103:8443
-export SAGAX_CA_FILE=$PWD/deploy/certs/out/ca.crt
-export SAGAX_CERT_FILE=$PWD/deploy/certs/out/cli.crt
-export SAGAX_KEY_FILE=$PWD/deploy/certs/out/cli.key
+# 运维：生成一次性 token，token 内嵌 ca.crt 的 SHA-256，因此 CLI 首次连接
+# 不需要单独的 CA 文件。token 只打印一次，落盘的是它的 SHA-256。
+./bin/sagax token new --ttl 1h --subject alice \
+  --ca deploy/certs/out/ca.crt --out deploy/runtime/tokens.json
+```
 
+把打印的 `token:` 交给用户（Slack / 1Password 等）。token 从环境变量读取，
+不会进入 argv 或 shell history：
+
+```bash
+read -rs SAGAX_ENROLL_TOKEN && export SAGAX_ENROLL_TOKEN
+sagax login https://192.168.128.103:8443
+```
+
+`sagax login` 在本地生成私钥，提交 CSR，把签发的证书写入
+`~/.config/sagax/identity/`（权限 `0600`），同时生成
+`~/.config/sagax/config.json`。之后所有命令都不需要任何参数：
+
+```bash
 sagax ls --json
 export KUBECONFIG="$(sagax use a --print-path)"
 kubectl get nodes
@@ -198,6 +218,27 @@ sagax exec a -- kubectl get pods -A
 sagax skill print
 sagax skill install --scope project
 sagax instructions --scope project
+```
+
+证书在生命周期最后三分之一时自动续期，续期只使用现有证书，不需要 token。
+证书已经过期时，命令返回退出码 `4` 并打印 `sagax login` 提示。
+
+Broker 部署在 Kubernetes 时，推荐用 ServiceAccount token + TokenReview：集群
+内不落任何长期秘密，且可以把「发入场券」的权限委派给团队负责人。
+
+```bash
+kubectl -n sagax-system create token sagax-enroller \
+  --audience sagax-enroll --duration 15m
+# 用户把输出交给：SAGAX_ENROLL_TOKEN=<token> sagax login <broker-url>
+```
+
+静态 `cli.crt`/`cli.key` 方式继续可用，可作为 break-glass 通道：
+
+```bash
+export SAGAX_BROKER_URL=https://192.168.128.103:8443
+export SAGAX_CA_FILE=$PWD/deploy/certs/out/ca.crt
+export SAGAX_CERT_FILE=$PWD/deploy/certs/out/cli.crt
+export SAGAX_KEY_FILE=$PWD/deploy/certs/out/cli.key
 ```
 
 ### 配置文件
@@ -215,13 +256,17 @@ session 都会读到同一份配置：
 ```json
 {
   "broker_url": "https://broker.example.com:8443",
-  "ca_file": "~/.sagax/ca.crt",
-  "cert_file": "~/.sagax/cli.crt",
-  "key_file": "~/.sagax/cli.key",
+  "identity_dir": "~/.config/sagax/identity",
+  "ca_file": "~/.config/sagax/identity/ca.crt",
+  "cert_file": "~/.config/sagax/identity/client.crt",
+  "key_file": "~/.config/sagax/identity/client.key",
   "server_name": "broker.example.com",
   "timeout": "10s"
 }
 ```
+
+`identity_dir` 可选：设置后，`ca_file`、`cert_file`、`key_file` 默认指向该目录
+下的 `ca.crt`、`client.crt`、`client.key`。`sagax login` 会写全部四个字段。
 
 优先级：**命令行参数 > 环境变量 > 配置文件 > 内置默认值**。`SAGAX_SESSION_ID`
 和 `SAGAX_CACHE_TTL` 只支持环境变量，不从配置文件读取。配置文件只存放路径和
@@ -241,6 +286,7 @@ worktree 中的 session）都能读到。如果 session 运行在容器里、`HO
 | `1` | 通用运行错误（参数非法、mTLS/网络失败、Broker 错误、本地错误） | 查看 stderr，检查证书和 Broker 连通性 |
 | `2` | 目标集群不存在（HTTP 404） | 读取错误 JSON 中的 `healthy_clusters` 并核对名称 |
 | `3` | 目标集群不可用（`stale` / `offline`，HTTP 409） | 熔断，禁止重试，提示 `last_seen_at` 和 `healthy_clusters` |
+| `4` | 未认证（无客户端身份、证书过期或 HTTP 401） | 向运维索取一次性 token 并执行 `sagax login`，不要重试 |
 
 `sagax exec` 会原样透传子进程退出码。
 
@@ -284,3 +330,11 @@ Broker 以**服务端收到心跳的时间** `last_seen_at` 为基准，避免�
   都可以签发 cluster-admin token。token 默认 `1h`，在生命周期过半时轮换。
 - tokenrequest 生成的 kubeconfig 内嵌集群 CA；外部 API server 证书必须能由该 CA
   验证。
+- 证书签发默认关闭，只有显式设置 `sagaxd --enroll` 才启用。启用后 Broker 进程
+  持有 `ca.key`，相当于 CA 本身：请保持现有的非 root、只读 rootfs、drop 全部
+  capabilities 的安全上下文，并保护 `tls` Secret。
+- 一次性 token 只保存 SHA-256，带 TTL，默认只能使用一次。配合
+  `--enroll-state-file`（PVC）可以让使用计数在 Broker 重启后保留。token 内嵌
+  CA 指纹，应在其短暂有效期内视作 bearer 凭据。
+- 签发的客户端证书仅用于 client auth、非 CA、带 `OU=enrolled` 标记，且只能在
+  生命周期最后三分之一内续期，续期不能更改 subject。

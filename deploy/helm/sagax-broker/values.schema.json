@@ -46,8 +46,27 @@
       "properties": {
         "existingSecret": { "type": "string" },
         "ca": { "type": "string" },
+        "caKey": { "type": "string" },
         "cert": { "type": "string" },
         "key": { "type": "string" }
+      }
+    },
+    "enrollment": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "certTTL": { "type": "string" },
+        "tokenSecret": { "type": "string" },
+        "tokenKey": { "type": "string" },
+        "kubernetes": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "serviceAccountName": { "type": "string" },
+            "audience": { "type": "string" },
+            "issuerGroups": { "type": "array" }
+          }
+        }
       }
     },
     "insecure": {

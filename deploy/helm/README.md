@@ -64,10 +64,10 @@ BROKER_SANS='DNS:sagax-broker.sagax-system.svc,DNS:sagax-broker.sagax-system.svc
 
 | File | Consumers |
 |------|-----------|
-| `ca.crt` | Broker trust anchor, agent and CLI roots |
+| `ca.crt`, `ca.key` | Broker trust anchor and agent roots; `ca.key` signs enrolled CLI certificates |
 | `broker.crt`, `broker.key` | `sagax-broker` chart |
 | `agent.crt`, `agent.key` | `sagax-agent` chart |
-| `cli.crt`, `cli.key` | `sagax` CLI |
+| `cli.crt`, `cli.key` | Static `sagax` CLI identity (optional; enrollment is recommended) |
 
 ## 2. Install the broker
 
@@ -80,10 +80,18 @@ export CERT_DIR=$PWD/deploy/certs/out
 helm upgrade --install sagax-broker deploy/helm/sagax-broker \
   --namespace sagax-system --create-namespace \
   --set-file tls.ca="$CERT_DIR/ca.crt" \
+  --set-file tls.caKey="$CERT_DIR/ca.key" \
   --set-file tls.cert="$CERT_DIR/broker.crt" \
   --set-file tls.key="$CERT_DIR/broker.key" \
+  --set enrollment.enabled=true \
+  --set enrollment.kubernetes.enabled=true \
   --set persistence.enabled=true
 ```
+
+`enrollment.enabled` lets CLI users run `sagax login` with a one-time token
+instead of receiving `cli.crt` and `cli.key`. See the chart README for the
+ServiceAccount and token-file methods. Omit `--enrollment.*` to keep the
+static-certificate workflow.
 
 The default Service is `ClusterIP`. If agents run in other clusters, expose it
 and make sure the certificate SANs match the address they use:
@@ -97,7 +105,8 @@ or use `service.type=LoadBalancer` with `service.loadBalancerIP` or a hostname
 in the certificate.
 
 To use an existing Secret instead of inline PEM values, set
-`tls.existingSecret` to a Secret containing `ca.crt`, `tls.crt` and `tls.key`.
+`tls.existingSecret` to a Secret containing `ca.crt`, `tls.crt` and `tls.key`
+(plus `ca.key` when enrollment is enabled).
 
 ## 3. Install an agent
 

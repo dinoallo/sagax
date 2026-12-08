@@ -1,0 +1,79 @@
+{{- if and .Values.enrollment.enabled .Values.enrollment.kubernetes.enabled }}
+{{- $saName := .Values.enrollment.kubernetes.serviceAccountName }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $saName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "sagax-broker.labels" . | nindent 4 }}
+    app.kubernetes.io/component: enrollment
+---
+# The broker validates ServiceAccount tokens through TokenReview.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "sagax-broker.fullname" . }}-tokenreview
+  labels:
+    {{- include "sagax-broker.labels" . | nindent 4 }}
+    app.kubernetes.io/component: enrollment
+rules:
+  - apiGroups: ["authentication.k8s.io"]
+    resources: ["tokenreviews"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "sagax-broker.fullname" . }}-tokenreview
+  labels:
+    {{- include "sagax-broker.labels" . | nindent 4 }}
+    app.kubernetes.io/component: enrollment
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "sagax-broker.fullname" . }}-tokenreview
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "sagax-broker.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+---
+# Operators mint enrollment tokens with:
+#   kubectl -n <namespace> create token <saName> --audience <audience> --duration 15m
+# Only the groups listed in enrollment.kubernetes.issuerGroups get that
+# permission; when the list is empty, cluster admins already have it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "sagax-broker.fullname" . }}-token-issuer
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "sagax-broker.labels" . | nindent 4 }}
+    app.kubernetes.io/component: enrollment
+rules:
+  - apiGroups: [""]
+    resources: ["serviceaccounts/token"]
+    resourceNames: [{{ $saName }}]
+    verbs: ["create"]
+{{- with .Values.enrollment.kubernetes.issuerGroups }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "sagax-broker.fullname" $ }}-token-issuer
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "sagax-broker.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: enrollment
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "sagax-broker.fullname" $ }}-token-issuer
+subjects:
+  {{- range . }}
+  - kind: Group
+    name: {{ . | quote }}
+    apiGroup: rbac.authorization.k8s.io
+  {{- end }}
+{{- end }}
+{{- end }}

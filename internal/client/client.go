@@ -6,6 +6,8 @@ package client
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -32,7 +34,20 @@ type Config struct {
 	// Insecure allows a plaintext http:// broker URL without client
 	// certificates. Testing only. https:// URLs always use mTLS.
 	Insecure bool
+	// AllowNoClientCert permits an HTTPS client with no client certificate.
+	// It is only used for POST /v1/enroll, which authenticates with a
+	// one-time token instead of mTLS.
+	AllowNoClientCert bool
+	// CAPin is the SHA-256 of the CA certificate that must have signed the
+	// broker server certificate. It lets the first enrollment connection
+	// verify the broker without a CA file on disk.
+	CAPin []byte
 }
+
+// ErrCredentialsRequired is returned when an https:// broker URL is used
+// without a client identity. The CLI maps it to the "not authenticated" exit
+// code so agents can ask for an enrollment token instead of retrying.
+var ErrCredentialsRequired = errors.New("CA, client certificate, and client key are required")
 
 // Client is an HTTP/2 mTLS client for sagaxd, or a plaintext HTTP/1.1 client
 // when insecure mode is enabled for an http:// broker URL.
@@ -87,34 +102,95 @@ func New(cfg Config) (*Client, error) {
 	}, nil
 }
 
-// loadTLSConfig builds the TLS 1.3 client configuration with mutual TLS.
+// loadTLSConfig builds the TLS 1.3 client configuration. Mutual TLS is the
+// default; enrollment may omit the client certificate and may instead pin the
+// broker CA through a hash embedded in the enrollment token.
 func loadTLSConfig(cfg Config, hostname string) (*tls.Config, error) {
-	if cfg.CAFile == "" || cfg.CertFile == "" || cfg.KeyFile == "" {
-		return nil, fmt.Errorf("CA, client certificate, and client key are required")
+	hasClientCert := cfg.CertFile != "" || cfg.KeyFile != ""
+	switch {
+	case cfg.CertFile != "" && cfg.KeyFile == "":
+		return nil, fmt.Errorf("client key is required when a client certificate is set")
+	case cfg.CertFile == "" && cfg.KeyFile != "":
+		return nil, fmt.Errorf("client certificate is required when a client key is set")
+	case !hasClientCert && !cfg.AllowNoClientCert:
+		return nil, ErrCredentialsRequired
 	}
-	caPEM, err := os.ReadFile(cfg.CAFile)
-	if err != nil {
-		return nil, fmt.Errorf("read CA file: %w", err)
+	if cfg.CAFile == "" && len(cfg.CAPin) == 0 && !cfg.AllowNoClientCert {
+		return nil, fmt.Errorf("a CA bundle or a pinned enrollment token is required")
 	}
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(caPEM) {
-		return nil, fmt.Errorf("no certificates found in %s", cfg.CAFile)
-	}
-	cert, err := tls.LoadX509KeyPair(cfg.CertFile, cfg.KeyFile)
-	if err != nil {
-		return nil, fmt.Errorf("load client key pair: %w", err)
+	serverName := cfg.ServerName
+	if serverName == "" {
+		serverName = hostname
 	}
 	tlsCfg := &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		NextProtos:   []string{"h2", "http/1.1"},
-		RootCAs:      pool,
-		Certificates: []tls.Certificate{cert},
-		ServerName:   cfg.ServerName,
+		MinVersion: tls.VersionTLS13,
+		NextProtos: []string{"h2", "http/1.1"},
+		ServerName: serverName,
 	}
-	if tlsCfg.ServerName == "" {
-		tlsCfg.ServerName = hostname
+	if len(cfg.CAPin) > 0 {
+		tlsCfg.InsecureSkipVerify = true //nolint:gosec // VerifyPeerCertificate enforces the pin and the chain.
+		tlsCfg.VerifyPeerCertificate = pinnedVerifier(cfg.CAPin, serverName)
+	} else {
+		caPEM, err := os.ReadFile(cfg.CAFile)
+		if err != nil {
+			return nil, fmt.Errorf("read CA file: %w", err)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(caPEM) {
+			return nil, fmt.Errorf("no certificates found in %s", cfg.CAFile)
+		}
+		tlsCfg.RootCAs = pool
+	}
+	if hasClientCert {
+		cert, err := tls.LoadX509KeyPair(cfg.CertFile, cfg.KeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("load client key pair: %w", err)
+		}
+		tlsCfg.Certificates = []tls.Certificate{cert}
 	}
 	return tlsCfg, nil
+}
+
+// pinnedVerifier trusts exactly the certificate whose SHA-256 matches pin and
+// verifies that the peer leaf chains to it for the requested server name.
+func pinnedVerifier(pin []byte, serverName string) func([][]byte, [][]*x509.Certificate) error {
+	return func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+		if len(rawCerts) == 0 {
+			return fmt.Errorf("broker presented no certificate")
+		}
+		certs := make([]*x509.Certificate, 0, len(rawCerts))
+		for _, raw := range rawCerts {
+			cert, err := x509.ParseCertificate(raw)
+			if err != nil {
+				return fmt.Errorf("parse broker certificate: %w", err)
+			}
+			certs = append(certs, cert)
+		}
+		roots := x509.NewCertPool()
+		intermediates := x509.NewCertPool()
+		pinned := false
+		for _, cert := range certs {
+			sum := sha256.Sum256(cert.Raw)
+			if subtle.ConstantTimeCompare(sum[:], pin) == 1 {
+				roots.AddCert(cert)
+				pinned = true
+			} else {
+				intermediates.AddCert(cert)
+			}
+		}
+		if !pinned {
+			return fmt.Errorf("broker CA does not match the fingerprint in the enrollment token")
+		}
+		if _, err := certs[0].Verify(x509.VerifyOptions{
+			Roots:         roots,
+			Intermediates: intermediates,
+			DNSName:       serverName,
+			KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		}); err != nil {
+			return fmt.Errorf("verify broker certificate: %w", err)
+		}
+		return nil
+	}
 }
 
 // RoundTrip executes a request through the shared HTTP/2 transport. It is
@@ -171,6 +247,54 @@ func (c *Client) Credentials(ctx context.Context, name string) (*api.Credentials
 	var out api.Credentials
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return nil, fmt.Errorf("decode credentials: %w", err)
+	}
+	return &out, nil
+}
+
+// EnrollOptions configures a POST /v1/enroll request.
+type EnrollOptions struct {
+	// CSRPEM is the PEM-encoded certificate signing request.
+	CSRPEM []byte
+	// Token is the enrollment credential. Empty for renewal, where the
+	// client certificate in the TLS handshake is the credential.
+	Token string
+	// Method selects the authentication header: "token",
+	// "kubernetes", or "mtls".
+	Method string
+}
+
+// Enroll calls POST /v1/enroll.
+func (c *Client) Enroll(ctx context.Context, opts EnrollOptions) (*api.EnrollResponse, error) {
+	body, err := json.Marshal(api.EnrollRequest{CSRPEM: string(opts.CSRPEM)})
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url(api.PathEnroll), bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	switch opts.Method {
+	case "token":
+		req.Header.Set("X-Sagax-Enroll-Token", opts.Token)
+	case "kubernetes":
+		req.Header.Set("Authorization", "Bearer "+opts.Token)
+	case "mtls":
+		// The client certificate is the credential.
+	default:
+		return nil, fmt.Errorf("unknown enrollment method %q", opts.Method)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, wrapTransportError(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
+		return nil, readAPIError(resp)
+	}
+	var out api.EnrollResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, fmt.Errorf("decode enrollment response: %w", err)
 	}
 	return &out, nil
 }

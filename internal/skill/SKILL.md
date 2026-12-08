@@ -79,6 +79,7 @@ for machine state.
 | 1 | General runtime error (invalid arguments, mTLS/network failure, broker error, local failure) | Inspect stderr; check certificates and broker connectivity. |
 | 2 | Target cluster not found (HTTP 404) | Read `healthy_clusters` from the error JSON and check the name. |
 | 3 | Target cluster unavailable (`stale` / `offline`, HTTP 409) | Circuit-break. Do not retry. Report `last_seen_at` and `healthy_clusters`. |
+| 4 | Not authenticated (no client identity, expired certificate, or HTTP 401) | Ask the user for an enrollment token and run `sagax login`. Do not retry. |
 | 3 | Credentials not reported yet (`credentials_unavailable`, HTTP 409) | The cluster is healthy; the agent re-sends the kubeconfig within its resend interval. Retry later or restart the agent. |
 
 `sagax exec` passes through the child process exit code. A child that returns
@@ -138,3 +139,7 @@ healthy list to suggest a replacement instead of retrying the failed cluster.
   setting instead of guessing API server addresses. A plaintext `http://` broker
   is only valid when the user opted in with `insecure` or `SAGAX_INSECURE=true`;
   never enable that opt-in yourself.
+- Exit code `4` means this machine has no usable client identity. Ask the user
+  for a one-time enrollment token and run
+  `SAGAX_ENROLL_TOKEN=<token> sagax login <broker-url>`. Never retry a `4`, and
+  never print or log the token.

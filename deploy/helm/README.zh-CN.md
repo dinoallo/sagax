@@ -59,10 +59,10 @@ BROKER_SANS='DNS:sagax-broker.sagax-system.svc,DNS:sagax-broker.sagax-system.svc
 
 | 文件 | 使用方 |
 |------|--------|
-| `ca.crt` | Broker 信任锚、Agent 和 CLI 的根证书 |
+| `ca.crt`、`ca.key` | Broker 信任锚、Agent 根证书；`ca.key` 用于签发 CLI 证书 |
 | `broker.crt`、`broker.key` | `sagax-broker` Chart |
 | `agent.crt`、`agent.key` | `sagax-agent` Chart |
-| `cli.crt`、`cli.key` | `sagax` CLI |
+| `cli.crt`、`cli.key` | 静态 `sagax` CLI 身份（可选，推荐改用证书签发） |
 
 ## 2. 安装 Broker
 
@@ -75,10 +75,17 @@ export CERT_DIR=$PWD/deploy/certs/out
 helm upgrade --install sagax-broker deploy/helm/sagax-broker \
   --namespace sagax-system --create-namespace \
   --set-file tls.ca="$CERT_DIR/ca.crt" \
+  --set-file tls.caKey="$CERT_DIR/ca.key" \
   --set-file tls.cert="$CERT_DIR/broker.crt" \
   --set-file tls.key="$CERT_DIR/broker.key" \
+  --set enrollment.enabled=true \
+  --set enrollment.kubernetes.enabled=true \
   --set persistence.enabled=true
 ```
+
+`enrollment.enabled` 让 CLI 用户用一次性 token 执行 `sagax login`，不再需要
+分发 `cli.crt` 和 `cli.key`。ServiceAccount 和 token 文件两种方式见 Chart
+README；不设置 `--enrollment.*` 则保持静态证书流程。
 
 默认 Service 类型为 `ClusterIP`。如果 Agent 在其他集群中，请暴露 Service，
 并确保证书 SAN 与 Agent 使用的地址匹配：
@@ -92,7 +99,7 @@ helm upgrade --install sagax-broker deploy/helm/sagax-broker \
 `service.loadBalancerIP` 或对应主机名。
 
 如果不想内联 PEM，可以将 `tls.existingSecret` 指向一个包含 `ca.crt`、
-`tls.crt` 和 `tls.key` 的已有 Secret。
+`tls.crt` 和 `tls.key` 的已有 Secret（启用证书签发时还需要 `ca.key`）。
 
 ## 3. 安装 Agent
 

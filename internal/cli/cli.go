@@ -31,20 +31,27 @@ const (
 	ExitGeneral            = 1
 	ExitClusterNotFound    = 2
 	ExitClusterUnavailable = 3
+	// ExitNotAuthenticated means this machine has no usable client
+	// identity: no certificate, an expired certificate, or a broker 401.
+	// Agents should ask the operator for an enrollment token instead of
+	// retrying the command.
+	ExitNotAuthenticated = 4
 )
 
 // Options are the global connection options, configurable by flag or env.
 type Options struct {
-	BrokerURL  string
-	CAFile     string
-	CertFile   string
-	KeyFile    string
-	ServerName string
-	Timeout    time.Duration
+	BrokerURL   string
+	CAFile      string
+	CertFile    string
+	KeyFile     string
+	IdentityDir string
+	ServerName  string
+	Timeout     time.Duration
 	// Insecure allows a plaintext http:// broker without client certificates.
 	// Testing only. https:// brokers always use mTLS.
-	Insecure bool
-	config   *resolvedConfig
+	Insecure   bool
+	config     *resolvedConfig
+	configPath string
 }
 
 // Run executes the CLI and returns a deterministic exit code.
@@ -55,10 +62,20 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	cfg, err := loadConfig(configPath)
 	if err != nil {
-		printLocalError(stderr, err)
-		return ExitGeneral
+		// `sagax login` creates the config file, so a missing explicit
+		// --config path is not fatal for it.
+		if commandFromArgs(args) != "login" || !errors.Is(err, errConfigNotFound) {
+			printLocalError(stderr, err)
+			return ExitGeneral
+		}
+		cfg = &resolvedConfig{Timeout: defaultTimeout}
 	}
-	opts := &Options{config: cfg}
+	if configPath == "" {
+		if p, perr := defaultConfigPath(); perr == nil {
+			configPath = p
+		}
+	}
+	opts := &Options{config: cfg, configPath: configPath}
 	root := flag.NewFlagSet("sagax", flag.ContinueOnError)
 	root.SetOutput(stderr)
 	root.Usage = func() { printUsage(stderr) }
@@ -88,6 +105,12 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return runUse(ctx, opts, rest, stdout, stderr)
 	case "exec":
 		return runExec(ctx, opts, rest, stdout, stderr)
+	case "login":
+		return runLogin(ctx, opts, rest, stdout, stderr)
+	case "logout":
+		return runLogout(opts, stdout, stderr)
+	case "token":
+		return runToken(rest, stdout, stderr)
 	case "skill":
 		return runSkill(rest, stdout, stderr)
 	case "instructions":
@@ -116,6 +139,7 @@ func addGlobalFlags(fs *flag.FlagSet, opts *Options) {
 	fs.StringVar(&opts.CertFile, "cert", envString("SAGAX_CERT_FILE", cfg.CertFile), "client certificate (SAGAX_CERT_FILE)")
 	fs.StringVar(&opts.KeyFile, "key", envString("SAGAX_KEY_FILE", cfg.KeyFile), "client key (SAGAX_KEY_FILE)")
 	fs.StringVar(&opts.ServerName, "server-name", envString("SAGAX_TLS_SERVER_NAME", cfg.ServerName), "TLS server name override (SAGAX_TLS_SERVER_NAME)")
+	fs.StringVar(&opts.IdentityDir, "identity-dir", envString("SAGAX_IDENTITY_DIR", cfg.IdentityDir), "client identity directory (default: ~/.config/sagax/identity)")
 	fs.DurationVar(&opts.Timeout, "timeout", envDuration("SAGAX_TIMEOUT", cfg.Timeout), "request timeout (SAGAX_TIMEOUT)")
 	fs.BoolVar(&opts.Insecure, "insecure", envBool("SAGAX_INSECURE", cfg.Insecure), "INSECURE: allow a plaintext http:// broker without client certificates (SAGAX_INSECURE)")
 }
@@ -143,10 +167,9 @@ func runList(ctx context.Context, opts *Options, args []string, stdout, stderr i
 		printCommandUsage(stderr, "ls", "sagax ls [--json]")
 		return ExitGeneral
 	}
-	c, err := newClient(opts)
-	if err != nil {
-		printLocalError(stderr, err)
-		return ExitGeneral
+	c, code := dialBroker(ctx, opts, stderr)
+	if c == nil {
+		return code
 	}
 	clusters, err := c.List(ctx)
 	if err != nil {
@@ -171,10 +194,9 @@ func runUse(ctx context.Context, opts *Options, args []string, stdout, stderr io
 		printCommandUsage(stderr, "use", "sagax use <cluster> [--print-path]")
 		return ExitGeneral
 	}
-	c, err := newClient(opts)
-	if err != nil {
-		printLocalError(stderr, err)
-		return ExitGeneral
+	c, code := dialBroker(ctx, opts, stderr)
+	if c == nil {
+		return code
 	}
 	creds, err := c.Credentials(ctx, cluster)
 	if err != nil {
@@ -233,10 +255,9 @@ func runExec(ctx context.Context, opts *Options, args []string, stdout, stderr i
 	}
 	cluster := rest[0]
 	cmdArgs := rest[2:]
-	c, err := newClient(opts)
-	if err != nil {
-		printLocalError(stderr, err)
-		return ExitGeneral
+	c, code := dialBroker(ctx, opts, stderr)
+	if c == nil {
+		return code
 	}
 	creds, err := c.Credentials(ctx, cluster)
 	if err != nil {
@@ -337,8 +358,28 @@ func runInstructions(args []string, stdout, stderr io.Writer) int {
 	return ExitSuccess
 }
 
-func newClient(opts *Options) (*brokerclient.Client, error) {
-	return brokerclient.New(brokerclient.Config{
+// dialBroker builds the broker client, renewing a near-expiry certificate
+// first. A nil client means the returned exit code should be used.
+func dialBroker(ctx context.Context, opts *Options, stderr io.Writer) (*brokerclient.Client, int) {
+	if opts.CertFile != "" {
+		if err := checkIdentityValid(opts.CertFile); err != nil {
+			printLocalError(stderr, err)
+			if isAuthError(err) {
+				printNotAuthenticatedHint(stderr, opts)
+				return nil, ExitNotAuthenticated
+			}
+			return nil, ExitGeneral
+		}
+	}
+	if opts.CAFile != "" {
+		if _, err := os.Stat(opts.CAFile); err != nil {
+			printLocalError(stderr, &localAuthError{message: fmt.Sprintf("read CA file: %v", err)})
+			printNotAuthenticatedHint(stderr, opts)
+			return nil, ExitNotAuthenticated
+		}
+	}
+	ensureFreshIdentity(ctx, opts, stderr)
+	c, err := brokerclient.New(brokerclient.Config{
 		BaseURL:    opts.BrokerURL,
 		CAFile:     opts.CAFile,
 		CertFile:   opts.CertFile,
@@ -347,6 +388,20 @@ func newClient(opts *Options) (*brokerclient.Client, error) {
 		Timeout:    opts.Timeout,
 		Insecure:   opts.Insecure,
 	})
+	if err != nil {
+		printLocalError(stderr, err)
+		if isAuthError(err) {
+			printNotAuthenticatedHint(stderr, opts)
+			return nil, ExitNotAuthenticated
+		}
+		return nil, ExitGeneral
+	}
+	return c, ExitSuccess
+}
+
+func isAuthError(err error) bool {
+	var la *localAuthError
+	return errors.As(err, &la) || errors.Is(err, brokerclient.ErrCredentialsRequired)
 }
 
 func printClusterTable(w io.Writer, clusters []api.Cluster) {
@@ -435,9 +490,14 @@ func exitCodeFor(err error) int {
 			return ExitClusterNotFound
 		case http.StatusConflict:
 			return ExitClusterUnavailable
+		case http.StatusUnauthorized:
+			return ExitNotAuthenticated
 		default:
 			return ExitGeneral
 		}
+	}
+	if isAuthError(err) {
+		return ExitNotAuthenticated
 	}
 	return ExitGeneral
 }
@@ -446,6 +506,9 @@ func printUsage(w io.Writer) {
 	fmt.Fprint(w, `Usage: sagax <command> [flags]
 
 Commands:
+  login [broker-url] [--token T]  Enroll this machine and store a client identity
+  logout                          Delete the stored client identity
+  token new [--ttl T] [--ca F]    Mint a one-time enrollment token
   ls [--json]                     List registered clusters and live status
   discover [--json]               Alias for ls
   use <cluster> [--print-path]    Write a session-scoped kubeconfig
@@ -459,6 +522,7 @@ Commands:
 
 Global flags (also available as SAGAX_* environment variables):
   --config        SAGAX_CONFIG_FILE
+  --identity-dir  SAGAX_IDENTITY_DIR
   --broker-url    SAGAX_BROKER_URL
   --ca            SAGAX_CA_FILE
   --cert          SAGAX_CERT_FILE
@@ -466,6 +530,12 @@ Global flags (also available as SAGAX_* environment variables):
   --server-name   SAGAX_TLS_SERVER_NAME
   --timeout       SAGAX_TIMEOUT
   --insecure      SAGAX_INSECURE   (allow a plaintext http:// broker; testing only)
+
+Enrollment (first run only):
+  SAGAX_ENROLL_TOKEN=<token> sagax login https://broker:8443
+  The token is read from the environment so it never reaches argv. The broker
+  returns a short-lived client certificate that is stored under
+  ~/.config/sagax/identity and renewed automatically.
 
 Configuration file: ~/.config/sagax/config.json (or $XDG_CONFIG_HOME/sagax/config.json).
 Flags override environment variables, which override the config file, which

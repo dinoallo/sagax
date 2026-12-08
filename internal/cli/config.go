@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,16 +11,23 @@ import (
 	"time"
 )
 
+// errConfigNotFound marks an explicitly requested config file that does not
+// exist. `sagax login` tolerates it because login creates the file.
+var errConfigNotFound = errors.New("config file not found")
+
 const defaultTimeout = 10 * time.Second
 
 // fileConfig is the JSON representation of the CLI configuration file.
 type fileConfig struct {
-	BrokerURL  string `json:"broker_url"`
-	CAFile     string `json:"ca_file"`
-	CertFile   string `json:"cert_file"`
-	KeyFile    string `json:"key_file"`
-	ServerName string `json:"server_name"`
-	Timeout    string `json:"timeout"`
+	BrokerURL string `json:"broker_url"`
+	CAFile    string `json:"ca_file"`
+	CertFile  string `json:"cert_file"`
+	KeyFile   string `json:"key_file"`
+	// IdentityDir is where `sagax login` stores the client identity. When
+	// set, the three file paths above default to files inside it.
+	IdentityDir string `json:"identity_dir,omitempty"`
+	ServerName  string `json:"server_name"`
+	Timeout     string `json:"timeout"`
 	// Insecure allows broker_url to use http:// without client certificates.
 	// Testing only. https:// URLs always use mTLS.
 	Insecure bool `json:"insecure"`
@@ -28,13 +36,14 @@ type fileConfig struct {
 // resolvedConfig holds values loaded from the config file. Environment
 // variables and flags are applied on top by addGlobalFlags.
 type resolvedConfig struct {
-	BrokerURL  string
-	CAFile     string
-	CertFile   string
-	KeyFile    string
-	ServerName string
-	Timeout    time.Duration
-	Insecure   bool
+	BrokerURL   string
+	CAFile      string
+	CertFile    string
+	KeyFile     string
+	IdentityDir string
+	ServerName  string
+	Timeout     time.Duration
+	Insecure    bool
 }
 
 func defaultConfigPath() (string, error) {
@@ -64,7 +73,7 @@ func loadConfig(path string) (*resolvedConfig, error) {
 	if err != nil {
 		if os.IsNotExist(err) {
 			if explicit {
-				return nil, fmt.Errorf("config file not found: %s", path)
+				return nil, fmt.Errorf("%w: %s", errConfigNotFound, path)
 			}
 			return cfg, nil
 		}
@@ -102,6 +111,22 @@ func loadConfig(path string) (*resolvedConfig, error) {
 	if cfg.KeyFile, err = resolve(fc.KeyFile); err != nil {
 		return nil, err
 	}
+	if cfg.IdentityDir, err = resolve(fc.IdentityDir); err != nil {
+		return nil, err
+	}
+	// An identity directory implies the conventional file names, which keeps
+	// `sagax login` and hand-written configs compatible.
+	if cfg.IdentityDir != "" {
+		if cfg.CAFile == "" {
+			cfg.CAFile = filepath.Join(cfg.IdentityDir, "ca.crt")
+		}
+		if cfg.CertFile == "" {
+			cfg.CertFile = filepath.Join(cfg.IdentityDir, "client.crt")
+		}
+		if cfg.KeyFile == "" {
+			cfg.KeyFile = filepath.Join(cfg.IdentityDir, "client.key")
+		}
+	}
 	cfg.BrokerURL = strings.TrimSpace(fc.BrokerURL)
 	cfg.ServerName = strings.TrimSpace(fc.ServerName)
 	cfg.Insecure = fc.Insecure
@@ -124,6 +149,39 @@ func loadConfig(path string) (*resolvedConfig, error) {
 		cfg.Timeout = d
 	}
 	return cfg, nil
+}
+
+// commandFromArgs returns the first positional command before "--". It is
+// only used to decide whether a missing config file is fatal; the flag
+// package performs the real parsing later.
+func commandFromArgs(args []string) string {
+	valueFlags := map[string]bool{
+		"--config": true, "-config": true,
+		"--broker-url": true, "-broker-url": true,
+		"--ca": true, "-ca": true,
+		"--cert": true, "-cert": true,
+		"--key": true, "-key": true,
+		"--identity-dir": true, "-identity-dir": true,
+		"--server-name": true, "-server-name": true,
+		"--timeout": true, "-timeout": true,
+	}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			return ""
+		}
+		if !strings.HasPrefix(arg, "-") {
+			return arg
+		}
+		name := arg
+		if idx := strings.Index(arg, "="); idx >= 0 {
+			name = arg[:idx]
+		}
+		if valueFlags[name] {
+			i++
+		}
+	}
+	return ""
 }
 
 // configPathFromArgs returns the value of a --config flag before the "--"

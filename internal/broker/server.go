@@ -1,10 +1,12 @@
 package broker
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +19,7 @@ import (
 	"time"
 
 	"github.com/dinoallo/sagax/internal/api"
+	"github.com/dinoallo/sagax/internal/identity"
 )
 
 // Config configures the mTLS broker.
@@ -37,6 +40,28 @@ type Config struct {
 	// KeyFile optional.
 	Insecure                 bool
 	InsecureAllowNonLoopback bool
+	// Enroll enables POST /v1/enroll, which exchanges a one-time token or a
+	// Kubernetes ServiceAccount token for a short-lived client certificate.
+	Enroll EnrollmentConfig
+}
+
+// EnrollmentConfig configures certificate enrollment.
+type EnrollmentConfig struct {
+	Enabled bool
+	// CAKeyFile is the private key of the CA in Config.CAFile. It is only
+	// loaded when enrollment is enabled.
+	CAKeyFile string
+	// CertTTL is the lifetime of issued client certificates.
+	CertTTL time.Duration
+	// TokenFile is a JSON file of token records. It is reloaded when it
+	// changes on disk.
+	TokenFile string
+	// StateFile persists per-token use counters. Optional; without it the
+	// counters reset when sagaxd restarts.
+	StateFile string
+	// Kubernetes enables ServiceAccount token enrollment through the
+	// TokenReview API.
+	Kubernetes *identity.KubernetesConfig
 }
 
 // Server is the sagaxd mTLS broker, or a plaintext broker in insecure mode.
@@ -48,6 +73,9 @@ type Server struct {
 	tlsConfig   *tls.Config
 	sweeperOnce sync.Once
 	sweeperStop chan struct{}
+	issuer      *identity.Issuer
+	tokens      *identity.TokenStore
+	k8sAuth     *identity.KubernetesAuthenticator
 }
 
 // New builds a broker server and loads its optional state file.
@@ -75,10 +103,50 @@ func New(cfg Config) (*Server, error) {
 			return nil, fmt.Errorf("--insecure requires a loopback --listen address such as 127.0.0.1:8443, or --insecure-allow-non-loopback")
 		}
 	} else {
-		tlsConfig, err = loadServerTLS(cfg.CAFile, cfg.CertFile, cfg.KeyFile)
+		tlsConfig, err = loadServerTLS(cfg.CAFile, cfg.CertFile, cfg.KeyFile, cfg.Enroll.Enabled)
 		if err != nil {
 			return nil, err
 		}
+	}
+	var (
+		issuer  *identity.Issuer
+		tokens  *identity.TokenStore
+		k8sAuth *identity.KubernetesAuthenticator
+	)
+	if cfg.Enroll.Enabled && cfg.Insecure {
+		return nil, fmt.Errorf("--enroll cannot be combined with --insecure")
+	}
+	if cfg.Enroll.Enabled {
+		if cfg.Enroll.CAKeyFile == "" {
+			return nil, fmt.Errorf("--enroll requires --ca-key")
+		}
+		caPEM, err := os.ReadFile(cfg.CAFile)
+		if err != nil {
+			return nil, fmt.Errorf("read CA file: %w", err)
+		}
+		caKeyPEM, err := os.ReadFile(cfg.Enroll.CAKeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("read CA key: %w", err)
+		}
+		issuer, err = identity.NewIssuer(caPEM, caKeyPEM, cfg.Enroll.CertTTL)
+		if err != nil {
+			return nil, fmt.Errorf("load enrollment CA: %w", err)
+		}
+		if cfg.Enroll.TokenFile != "" {
+			tokens = identity.NewTokenStore(cfg.Enroll.TokenFile, cfg.Enroll.StateFile, cfg.Logger)
+			cfg.Logger.Printf("enrollment token file %s: %d record(s)", cfg.Enroll.TokenFile, tokens.Count())
+		}
+		if cfg.Enroll.Kubernetes != nil {
+			k8sAuth, err = identity.NewKubernetesAuthenticator(*cfg.Enroll.Kubernetes)
+			if err != nil {
+				return nil, fmt.Errorf("configure Kubernetes enrollment: %w", err)
+			}
+		}
+		if tokens == nil && k8sAuth == nil {
+			return nil, fmt.Errorf("--enroll requires --enroll-token-file or --enroll-kubernetes")
+		}
+		cfg.Logger.Printf("certificate enrollment enabled (client certificate TTL %s, token file %t, kubernetes %t)",
+			issuer.TTL(), tokens != nil, k8sAuth != nil)
 	}
 	reg, err := NewRegistry(cfg.StaleAfter, cfg.OfflineAfter, cfg.StateFile, cfg.Logger)
 	if err != nil {
@@ -90,6 +158,9 @@ func New(cfg Config) (*Server, error) {
 		logger:      cfg.Logger,
 		tlsConfig:   tlsConfig,
 		sweeperStop: make(chan struct{}),
+		issuer:      issuer,
+		tokens:      tokens,
+		k8sAuth:     k8sAuth,
 	}
 	s.httpServer = &http.Server{
 		Addr:              cfg.Listen,
@@ -105,9 +176,11 @@ func New(cfg Config) (*Server, error) {
 	return s, nil
 }
 
-// loadServerTLS builds the TLS 1.3 configuration with mandatory client
-// certificates signed by the CA in caFile.
-func loadServerTLS(caFile, certFile, keyFile string) (*tls.Config, error) {
+// loadServerTLS builds the TLS 1.3 configuration. Client certificates are
+// mandatory unless enrollment is enabled, in which case a client may connect
+// without one to reach POST /v1/enroll; every other route is guarded by
+// requireClientCert.
+func loadServerTLS(caFile, certFile, keyFile string, enrollmentEnabled bool) (*tls.Config, error) {
 	if caFile == "" || certFile == "" || keyFile == "" {
 		return nil, fmt.Errorf("--ca, --cert, and --key are required unless --insecure is set")
 	}
@@ -123,10 +196,30 @@ func loadServerTLS(caFile, certFile, keyFile string) (*tls.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load broker key pair: %w", err)
 	}
+	// Serve the CA with the leaf so clients that pin the CA can build the
+	// chain on the first enrollment connection.
+	if block, _ := pem.Decode(caPEM); block != nil {
+		if caCert, err := x509.ParseCertificate(block.Bytes); err == nil && len(cert.Certificate) > 0 {
+			present := false
+			for _, der := range cert.Certificate {
+				if bytes.Equal(der, caCert.Raw) {
+					present = true
+					break
+				}
+			}
+			if !present {
+				cert.Certificate = append(cert.Certificate, caCert.Raw)
+			}
+		}
+	}
+	clientAuth := tls.RequireAndVerifyClientCert
+	if enrollmentEnabled {
+		clientAuth = tls.VerifyClientCertIfGiven
+	}
 	return &tls.Config{
 		MinVersion:   tls.VersionTLS13,
 		NextProtos:   []string{"h2", "http/1.1"},
-		ClientAuth:   tls.RequireAndVerifyClientCert,
+		ClientAuth:   clientAuth,
 		ClientCAs:    pool,
 		Certificates: []tls.Certificate{cert},
 	}, nil
@@ -153,7 +246,158 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc(api.PathHeartbeat, s.handleHeartbeat)
 	mux.HandleFunc(api.PathClusters, s.handleClusters)
 	mux.HandleFunc(api.PathClusters+"/", s.handleClusterPath)
-	return mux
+	if s.enrollmentEnabled() {
+		mux.HandleFunc(api.PathEnroll, s.handleEnroll)
+	}
+	return s.requireClientCert(mux)
+}
+
+// requireClientCert keeps mTLS mandatory for every route except enrollment.
+// When enrollment is enabled the TLS listener accepts connections without a
+// client certificate, so the check has to happen at the HTTP layer.
+func (s *Server) requireClientCert(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.tlsConfig != nil && !s.isEnrollPath(r.URL.Path) {
+			if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
+				writeError(w, http.StatusUnauthorized, api.Error{
+					Error:           api.ErrorUnauthorized,
+					Message:         "client certificate required",
+					HealthyClusters: []string{},
+				})
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) isEnrollPath(path string) bool {
+	return s.enrollmentEnabled() && path == api.PathEnroll
+}
+
+func (s *Server) enrollmentEnabled() bool { return s.issuer != nil }
+
+// handleEnroll exchanges an enrollment credential for a short-lived client
+// certificate. Authentication happens in this order: an existing verified
+// client certificate (renewal), an X-Sagax-Enroll-Token header, or a bearer
+// ServiceAccount token validated through TokenReview.
+func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
+	if !s.enrollmentEnabled() {
+		writeError(w, http.StatusNotFound, api.Error{Error: api.ErrorNotFound, Message: "enrollment is not enabled on this broker", HealthyClusters: []string{}})
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, api.Error{Error: "method_not_allowed", Message: "POST is required", HealthyClusters: []string{}})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, s.cfg.MaxBodyBytes)
+	var req api.EnrollRequest
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeError(w, http.StatusRequestEntityTooLarge, api.Error{Error: api.ErrorInvalidRequest, Message: "request body too large", HealthyClusters: []string{}})
+			return
+		}
+		writeError(w, http.StatusBadRequest, api.Error{Error: api.ErrorInvalidRequest, Message: "invalid JSON: " + err.Error(), HealthyClusters: []string{}})
+		return
+	}
+	if strings.TrimSpace(req.CSRPEM) == "" {
+		writeError(w, http.StatusBadRequest, api.Error{Error: api.ErrorInvalidCSR, Message: "csr_pem is required", HealthyClusters: []string{}})
+		return
+	}
+	csr, err := identity.ParseCSR([]byte(req.CSRPEM))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, api.Error{Error: api.ErrorInvalidCSR, Message: err.Error(), HealthyClusters: []string{}})
+		return
+	}
+	ident, err := s.authenticateEnroll(r, req)
+	if err != nil {
+		s.logger.Printf("enroll rejected remote=%s: %v", remoteIP(r.RemoteAddr), err)
+		writeError(w, http.StatusUnauthorized, api.Error{Error: api.ErrorUnauthorized, Message: err.Error(), HealthyClusters: []string{}})
+		return
+	}
+	subject := strings.TrimSpace(req.Subject)
+	if subject == "" {
+		subject = csr.Subject.CommonName
+	}
+	if ident.Method == identity.MethodRenewal {
+		subject = ident.Subject
+	}
+	now := time.Now().UTC()
+	certPEM, expiresAt, err := s.issuer.Issue(csr, subject, now)
+	if err != nil {
+		s.logger.Printf("enroll issue failed subject=%s: %v", subject, err)
+		writeError(w, http.StatusInternalServerError, api.Error{Error: api.ErrorEnrollRejected, Message: "failed to issue client certificate", HealthyClusters: []string{}})
+		return
+	}
+	s.logger.Printf("enroll issued subject=%s method=%s remote=%s expires=%s", subject, ident.Method, remoteIP(r.RemoteAddr), expiresAt.Format(time.RFC3339))
+	writeJSON(w, http.StatusOK, api.EnrollResponse{
+		CertificatePEM: string(certPEM),
+		CAPEM:          string(s.issuer.CACertPEM()),
+		Subject:        subject,
+		ExpiresAt:      expiresAt,
+	})
+}
+
+// authenticateEnroll resolves the caller identity from the TLS client
+// certificate or an enrollment credential header.
+func (s *Server) authenticateEnroll(r *http.Request, req api.EnrollRequest) (*identity.Identity, error) {
+	if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
+		return s.renewalIdentity(r, req)
+	}
+	if token := strings.TrimSpace(r.Header.Get("X-Sagax-Enroll-Token")); token != "" {
+		if s.tokens == nil {
+			return nil, errors.New("token enrollment is not enabled on this broker")
+		}
+		return s.tokens.Authenticate(token, time.Now().UTC())
+	}
+	if auth := r.Header.Get("Authorization"); strings.HasPrefix(strings.ToLower(auth), "bearer ") {
+		if s.k8sAuth == nil {
+			return nil, errors.New("token enrollment through Kubernetes is not enabled on this broker")
+		}
+		return s.k8sAuth.Authenticate(r.Context(), strings.TrimSpace(auth[7:]))
+	}
+	return nil, errors.New("an enrollment token or an existing client certificate is required")
+}
+
+// renewalIdentity accepts an existing enrollment-issued certificate that is
+// inside its renewal window. The subject cannot change, so a valid identity
+// cannot mint certificates for somebody else.
+func (s *Server) renewalIdentity(r *http.Request, req api.EnrollRequest) (*identity.Identity, error) {
+	peer := r.TLS.PeerCertificates[0]
+	if !identity.IsEnrolledCert(peer) {
+		return nil, errors.New("the presented client certificate was not issued by enrollment")
+	}
+	lifetime := peer.NotAfter.Sub(peer.NotBefore)
+	if lifetime <= 0 {
+		return nil, errors.New("client certificate has an invalid validity period")
+	}
+	if remaining := time.Until(peer.NotAfter); remaining > lifetime/3 {
+		return nil, fmt.Errorf("client certificate is not eligible for renewal yet (expires %s)", peer.NotAfter.Format(time.RFC3339))
+	}
+	subject := peer.Subject.CommonName
+	if subject == "" {
+		return nil, errors.New("client certificate has no common name")
+	}
+	if requested := strings.TrimSpace(req.Subject); requested != "" && requested != subject {
+		return nil, errors.New("renewal cannot change the certificate subject")
+	}
+	return &identity.Identity{
+		Subject:   subject,
+		Name:      subject,
+		Method:    identity.MethodRenewal,
+		ExpiresAt: peer.NotAfter,
+	}, nil
+}
+
+func remoteIP(addr string) string {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr
+	}
+	return host
 }
 
 // StartSweeper starts the background status sweeper exactly once.
@@ -183,6 +427,8 @@ func (s *Server) ListenAndServe() error {
 	}
 	if s.tlsConfig == nil {
 		s.logger.Printf("WARNING: sagaxd listening on %s in INSECURE mode: plaintext HTTP, no TLS, no client authentication. Anyone who can reach this port can read cluster credentials. Testing only.", s.cfg.Listen)
+	} else if s.enrollmentEnabled() {
+		s.logger.Printf("sagaxd listening on %s (TLS 1.3, mTLS required except /v1/enroll)", s.cfg.Listen)
 	} else {
 		s.logger.Printf("sagaxd listening on %s (TLS 1.3, mTLS required)", s.cfg.Listen)
 	}

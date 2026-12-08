@@ -59,6 +59,10 @@ helm-lint:
 	  --set tls.ca=dummy --set tls.cert=dummy --set tls.key=dummy
 	$(HELM) lint deploy/helm/sagax-broker \
 	  --set insecure.enabled=true --set insecure.allowNonLoopback=true
+	$(HELM) lint deploy/helm/sagax-broker \
+	  --set tls.ca=dummy --set tls.caKey=dummy --set tls.cert=dummy --set tls.key=dummy \
+	  --set enrollment.enabled=true --set enrollment.kubernetes.enabled=true \
+	  --set enrollment.tokenSecret=enroll-tokens
 	$(HELM) lint deploy/helm/sagax-agent \
 	  --set broker.insecure=true --set broker.url=http://broker.example.com:8443 \
 	  --set cluster.name=a --set cluster.uid=uid-a
@@ -162,4 +166,28 @@ helm-test:
 	  --set broker.url=http://broker.example.com:8443 \
 	  --set cluster.name=a --set cluster.uid=uid-a \
 	  --set tls.ca=dummy --set tls.cert=dummy --set tls.key=dummy > /dev/null 2>&1
+	$(HELM) template sagax-broker deploy/helm/sagax-broker \
+	  --set tls.ca=dummy --set tls.caKey=dummy --set tls.cert=dummy --set tls.key=dummy \
+	  --set enrollment.enabled=true --set enrollment.kubernetes.enabled=true \
+	  --set 'enrollment.kubernetes.issuerGroups[0]=team-leads' \
+	  --set enrollment.tokenSecret=enroll-tokens \
+	  --set persistence.enabled=true > $(BROKER_RENDER)
+	@grep -q -- '--enroll' $(BROKER_RENDER)
+	@grep -q -- '--ca-key' $(BROKER_RENDER)
+	@grep -q -- '--enroll-kubernetes' $(BROKER_RENDER)
+	@grep -q -- '--enroll-token-file' $(BROKER_RENDER)
+	@grep -q -- '--enroll-state-file' $(BROKER_RENDER)
+	@grep -q 'kind: ClusterRole' $(BROKER_RENDER)
+	@grep -q 'tokenreviews' $(BROKER_RENDER)
+	@grep -q 'serviceaccounts/token' $(BROKER_RENDER)
+	@grep -q 'team-leads' $(BROKER_RENDER)
+	@grep -q 'kind: RoleBinding' $(BROKER_RENDER)
+	@grep -q 'automountServiceAccountToken: true' $(BROKER_RENDER)
+	@grep -q 'name: enroll' $(BROKER_RENDER)
+	@! $(HELM) template sagax-broker deploy/helm/sagax-broker \
+	  --set tls.ca=dummy --set tls.cert=dummy --set tls.key=dummy \
+	  --set enrollment.enabled=true > /dev/null 2>&1
+	@! $(HELM) template sagax-broker deploy/helm/sagax-broker \
+	  --set tls.ca=dummy --set tls.caKey=dummy --set tls.cert=dummy --set tls.key=dummy \
+	  --set enrollment.enabled=true > /dev/null 2>&1
 	@echo "helm-test: PASS"

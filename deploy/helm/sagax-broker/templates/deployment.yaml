@@ -7,6 +7,15 @@
 {{- if and .Values.insecure.enabled (not .Values.insecure.allowNonLoopback) (not (regexMatch "^(127[.]0[.]0[.]1|\\[::1\\]|localhost):" (.Values.listen | default ""))) }}
 {{- fail "insecure.enabled serves plaintext on every interface; also set insecure.allowNonLoopback=true (testing only) or a loopback listen address" }}
 {{- end }}
+{{- if and .Values.enrollment.enabled (not .Values.enrollment.tokenSecret) (not .Values.enrollment.kubernetes.enabled) }}
+{{- fail "enrollment.enabled requires enrollment.tokenSecret or enrollment.kubernetes.enabled" }}
+{{- end }}
+{{- if and .Values.enrollment.enabled (not .Values.tls.caKey) (not .Values.tls.existingSecret) }}
+{{- fail "enrollment.enabled requires tls.caKey so sagaxd can sign client certificates" }}
+{{- end }}
+{{- if and .Values.enrollment.enabled .Values.insecure.enabled }}
+{{- fail "enrollment.enabled cannot be combined with insecure.enabled" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -43,7 +52,11 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       serviceAccountName: {{ include "sagax-broker.serviceAccountName" . }}
+      {{- if and .Values.enrollment.enabled .Values.enrollment.kubernetes.enabled }}
+      automountServiceAccountToken: true
+      {{- else }}
       automountServiceAccountToken: false
+      {{- end }}
       {{- with .Values.priorityClassName }}
       priorityClassName: {{ . | quote }}
       {{- end }}
@@ -81,6 +94,28 @@ spec:
             - /etc/sagax/tls/tls.crt
             - --key
             - /etc/sagax/tls/tls.key
+            {{- if .Values.enrollment.enabled }}
+            - --enroll
+            - --ca-key
+            - /etc/sagax/tls/ca.key
+            - --enroll-cert-ttl
+            - {{ .Values.enrollment.certTTL | quote }}
+            {{- if .Values.enrollment.tokenSecret }}
+            - --enroll-token-file
+            - /etc/sagax/enroll/{{ .Values.enrollment.tokenKey }}
+            {{- end }}
+            {{- if and .Values.persistence.enabled }}
+            - --enroll-state-file
+            - /state/enroll-state.json
+            {{- end }}
+            {{- if .Values.enrollment.kubernetes.enabled }}
+            - --enroll-kubernetes
+            - --enroll-kubernetes-sa
+            - {{ printf "system:serviceaccount:%s:%s" .Release.Namespace .Values.enrollment.kubernetes.serviceAccountName | quote }}
+            - --enroll-kubernetes-audience
+            - {{ .Values.enrollment.kubernetes.audience | quote }}
+            {{- end }}
+            {{- end }}
             {{- end }}
             {{- if .Values.persistence.enabled }}
             - --state-file
@@ -114,6 +149,11 @@ spec:
             {{- if .Values.persistence.enabled }}
             - name: state
               mountPath: /state
+            {{- end }}
+            {{- if .Values.enrollment.tokenSecret }}
+            - name: enroll
+              mountPath: /etc/sagax/enroll
+              readOnly: true
             {{- end }}
             {{- with .Values.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
@@ -153,11 +193,24 @@ spec:
                 path: tls.crt
               - key: tls.key
                 path: tls.key
+              {{- if .Values.enrollment.enabled }}
+              - key: ca.key
+                path: ca.key
+              {{- end }}
         {{- end }}
         {{- if .Values.persistence.enabled }}
         - name: state
           persistentVolumeClaim:
             claimName: {{ .Values.persistence.existingClaim | default (printf "%s-state" (include "sagax-broker.fullname" .) | trunc 63 | trimSuffix "-") }}
+        {{- end }}
+        {{- if .Values.enrollment.tokenSecret }}
+        - name: enroll
+          secret:
+            secretName: {{ .Values.enrollment.tokenSecret }}
+            defaultMode: 0400
+            items:
+              - key: {{ .Values.enrollment.tokenKey }}
+                path: {{ .Values.enrollment.tokenKey }}
         {{- end }}
         {{- with .Values.extraVolumes }}
         {{- toYaml . | nindent 8 }}
