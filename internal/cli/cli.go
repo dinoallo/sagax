@@ -20,7 +20,7 @@ import (
 
 	"github.com/dinoallo/sagax/internal/api"
 	brokerclient "github.com/dinoallo/sagax/internal/client"
-	"github.com/dinoallo/sagax/internal/skill"
+	"github.com/dinoallo/sagax/skills"
 	"github.com/dinoallo/sagax/internal/version"
 )
 
@@ -321,7 +321,7 @@ func runSkill(args []string, stdout, stderr io.Writer) int {
 			printCommandUsage(stderr, "skill print", "sagax skill print")
 			return ExitGeneral
 		}
-		_, _ = io.WriteString(stdout, skill.SkillMD)
+		_, _ = io.WriteString(stdout, skills.SkillMD)
 		return ExitSuccess
 	default:
 		fmt.Fprintf(stderr, "sagax: unknown skill command %q\n", args[0])
@@ -346,7 +346,7 @@ func runInstructions(args []string, stdout, stderr io.Writer) int {
 		return ExitGeneral
 	}
 	if !*write {
-		_, _ = io.WriteString(stdout, skill.AgentsMD)
+		_, _ = io.WriteString(stdout, skills.AgentsMD)
 		return ExitSuccess
 	}
 	path, err := writeInstructions(*scope)

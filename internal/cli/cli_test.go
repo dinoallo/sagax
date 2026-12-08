@@ -15,7 +15,7 @@ import (
 	"github.com/dinoallo/sagax/internal/api"
 	"github.com/dinoallo/sagax/internal/broker"
 	brokerclient "github.com/dinoallo/sagax/internal/client"
-	"github.com/dinoallo/sagax/internal/skill"
+	"github.com/dinoallo/sagax/skills"
 	"github.com/dinoallo/sagax/internal/testutil"
 )
 
@@ -95,7 +95,7 @@ func TestSkillAndInstructionsCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(data) != skill.SkillMD {
+	if string(data) != skills.SkillMD {
 		t.Fatalf("installed skill does not match embedded content")
 	}
 

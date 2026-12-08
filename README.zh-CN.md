@@ -178,13 +178,13 @@ internal/agent/      heartbeat reporter, kubeconfig rewriting, TokenRequest mint
 internal/client/     shared mTLS HTTP/2 client
 internal/cli/        CLI, session isolation, login/logout, skill/instructions writers
 internal/identity/   enrollment tokens, TokenReview, CSR validation, certificate issuance
-internal/skill/      embedded SKILL.md and AGENTS.md
 internal/testutil/   test certificate generation
 deploy/certs/        certificate generation script
 deploy/docker/       broker and agent Dockerfiles
 deploy/helm/         Helm charts for sagax-broker and sagax-agent
 deploy/k8s/          reserved for static manifests
-docs/                 user guide, deployment guide, acceptance report
+docs/                user guide, deployment guide, acceptance report
+skills/sagax/        Codex skill and AGENTS.md contract, embedded into the CLI
 scripts/             deployment and acceptance helpers
 ```
 

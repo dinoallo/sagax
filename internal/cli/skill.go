@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/dinoallo/sagax/internal/skill"
+	"github.com/dinoallo/sagax/skills"
 )
 
 const (
@@ -37,7 +37,7 @@ func writeSkillFile(path string) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "", fmt.Errorf("create skill directory: %w", err)
 	}
-	if err := atomicWriteFile(path, []byte(skill.SkillMD), 0o644); err != nil {
+	if err := atomicWriteFile(path, []byte(skills.SkillMD), 0o644); err != nil {
 		return "", err
 	}
 	return path, nil
@@ -61,7 +61,7 @@ func writeInstructions(scope string) (string, error) {
 	default:
 		return "", fmt.Errorf("invalid instructions scope %q; expected user or project", scope)
 	}
-	block := agentsBegin + "\n" + strings.TrimRight(skill.AgentsMD, "\n") + "\n" + agentsEnd + "\n"
+	block := agentsBegin + "\n" + strings.TrimRight(skills.AgentsMD, "\n") + "\n" + agentsEnd + "\n"
 	existing, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
 		return "", fmt.Errorf("read %s: %w", path, err)
