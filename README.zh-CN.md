@@ -22,6 +22,8 @@ make build
 
 # 也可以直接从 GitHub Releases 下载预编译 CLI：
 # https://github.com/dinoallo/sagax/releases（推送 v* tag 自动发布，附 SHA256SUMS）
+# 或用 Go 直接安装：
+# go install github.com/dinoallo/sagax/cmd/sagax@latest
 
 # 2. 生成测试证书（BROKER_IP 必须是集群可访问的地址）
 BROKER_IP=192.168.128.103 BROKER_DNS=broker.sagax.local \

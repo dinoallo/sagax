@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sagax/sagax/internal/api"
+	"github.com/dinoallo/sagax/internal/api"
 )
 
 // Config configures the mTLS broker.

@@ -5,7 +5,7 @@ import (
 	"context"
 	"os"
 
-	"github.com/sagax/sagax/internal/cli"
+	"github.com/dinoallo/sagax/internal/cli"
 )
 
 func main() {

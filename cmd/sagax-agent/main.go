@@ -20,8 +20,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sagax/sagax/internal/agent"
-	"github.com/sagax/sagax/internal/version"
+	"github.com/dinoallo/sagax/internal/agent"
+	"github.com/dinoallo/sagax/internal/version"
 )
 
 func main() {

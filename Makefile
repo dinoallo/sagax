@@ -4,9 +4,9 @@ VERSION ?= 0.1.0
 COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
 BUILD_DATE := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS := -s -w \
-  -X github.com/sagax/sagax/internal/version.Version=$(VERSION) \
-  -X github.com/sagax/sagax/internal/version.Commit=$(COMMIT) \
-  -X github.com/sagax/sagax/internal/version.BuildDate=$(BUILD_DATE)
+  -X github.com/dinoallo/sagax/internal/version.Version=$(VERSION) \
+  -X github.com/dinoallo/sagax/internal/version.Commit=$(COMMIT) \
+  -X github.com/dinoallo/sagax/internal/version.BuildDate=$(BUILD_DATE)
 GOFLAGS := -mod=mod -buildvcs=false
 HELM ?= helm
 

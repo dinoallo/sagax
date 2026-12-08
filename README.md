@@ -82,7 +82,12 @@ Binaries are written to `bin/`.
 
 Prebuilt `sagax` CLI binaries for Linux, macOS, and Windows are published to
 [GitHub Releases](https://github.com/dinoallo/sagax/releases) when a `v*` tag
-is pushed. Each release includes `SHA256SUMS`.
+is pushed. Each release includes `SHA256SUMS`. You can also install the CLI
+with Go:
+
+```bash
+go install github.com/dinoallo/sagax/cmd/sagax@latest
+```
 
 ### 2. Generate certificates
 

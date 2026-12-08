@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/sagax/sagax/internal/skill"
+	"github.com/dinoallo/sagax/internal/skill"
 )
 
 const (

@@ -12,11 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sagax/sagax/internal/api"
-	"github.com/sagax/sagax/internal/broker"
-	brokerclient "github.com/sagax/sagax/internal/client"
-	"github.com/sagax/sagax/internal/skill"
-	"github.com/sagax/sagax/internal/testutil"
+	"github.com/dinoallo/sagax/internal/api"
+	"github.com/dinoallo/sagax/internal/broker"
+	brokerclient "github.com/dinoallo/sagax/internal/client"
+	"github.com/dinoallo/sagax/internal/skill"
+	"github.com/dinoallo/sagax/internal/testutil"
 )
 
 func TestWriteSessionKubeconfigIsolation(t *testing.T) {

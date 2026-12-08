@@ -17,10 +17,10 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/sagax/sagax/internal/api"
-	brokerclient "github.com/sagax/sagax/internal/client"
-	"github.com/sagax/sagax/internal/skill"
-	"github.com/sagax/sagax/internal/version"
+	"github.com/dinoallo/sagax/internal/api"
+	brokerclient "github.com/dinoallo/sagax/internal/client"
+	"github.com/dinoallo/sagax/internal/skill"
+	"github.com/dinoallo/sagax/internal/version"
 )
 
 // Deterministic exit codes. Keep these stable; Codex and other agents rely on

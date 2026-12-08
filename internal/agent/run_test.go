@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sagax/sagax/internal/api"
-	"github.com/sagax/sagax/internal/testutil"
+	"github.com/dinoallo/sagax/internal/api"
+	"github.com/dinoallo/sagax/internal/testutil"
 )
 
 // TestRunTokenRequestEndToEnd runs the real heartbeat path against an mTLS

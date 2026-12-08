@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sagax/sagax/internal/api"
-	brokerclient "github.com/sagax/sagax/internal/client"
+	"github.com/dinoallo/sagax/internal/api"
+	brokerclient "github.com/dinoallo/sagax/internal/client"
 )
 
 // Config is the agent configuration, normally supplied by environment

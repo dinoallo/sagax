@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sagax/sagax/internal/api"
+	"github.com/dinoallo/sagax/internal/api"
 )
 
 const stateVersion = 1

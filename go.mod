@@ -1,3 +1,3 @@
-module github.com/sagax/sagax
+module github.com/dinoallo/sagax
 
 go 1.23

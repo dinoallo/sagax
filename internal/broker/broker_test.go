@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sagax/sagax/internal/api"
-	brokerclient "github.com/sagax/sagax/internal/client"
-	"github.com/sagax/sagax/internal/testutil"
+	"github.com/dinoallo/sagax/internal/api"
+	brokerclient "github.com/dinoallo/sagax/internal/client"
+	"github.com/dinoallo/sagax/internal/testutil"
 )
 
 func testReq(name, uid, kc string) api.HeartbeatRequest {
