@@ -207,6 +207,7 @@ deploy/helm/         Helm charts for sagax-broker and sagax-agent
 deploy/k8s/          reserved for static manifests
 docs/                user guide, deployment guide, acceptance report
 skills/sagax/        Codex skill and AGENTS.md contract, embedded into the CLI
+.agents/skills/      symlink to skills/sagax, picked up by Codex sessions in this repo
 scripts/             deployment and acceptance helpers
 ```
 
