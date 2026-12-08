@@ -6,6 +6,8 @@
 #   - sagax-agent is deployed for CLUSTER_NAME in the sagax-system namespace.
 #   - KUBECONFIG_SOURCE is a cluster-admin kubeconfig for the test cluster.
 #   - ADMIN_KUBECONFIG is the agent's admin kubeconfig.
+#   - The agent runs in file mode: the rebuild check inspects the kubeconfig, so
+#     every deploy-agent.sh call below pins CREDENTIAL_MODE=file.
 #   - The agent image is already pushed to the cluster registry.
 #
 # The script never modifies ~/.kube/config or ~/.codex.
@@ -256,7 +258,7 @@ else
   fail "could not generate rebuilt kubeconfig: $(cat "$OUT/4-make.err")"
 fi
 
-CLUSTER_UID=uid-a-002 ADMIN_KUBECONFIG="$OUT/4-admin-kubeconfig-v2" "$ROOT/scripts/deploy-agent.sh" > "$OUT/4-deploy.out" 2>&1
+CREDENTIAL_MODE=file CLUSTER_UID=uid-a-002 ADMIN_KUBECONFIG="$OUT/4-admin-kubeconfig-v2" "$ROOT/scripts/deploy-agent.sh" > "$OUT/4-deploy.out" 2>&1
 rebuild_seen=0
 deadline=$((SECONDS + 90))
 while (( SECONDS < deadline )); do
@@ -292,7 +294,7 @@ else
 fi
 
 # Restore the original UID and kubeconfig so the environment is left stable.
-CLUSTER_UID="$CLUSTER_UID" ADMIN_KUBECONFIG="$ADMIN_KUBECONFIG" "$ROOT/scripts/deploy-agent.sh" > "$OUT/4-restore.out" 2>&1
+CREDENTIAL_MODE=file CLUSTER_UID="$CLUSTER_UID" ADMIN_KUBECONFIG="$ADMIN_KUBECONFIG" "$ROOT/scripts/deploy-agent.sh" > "$OUT/4-restore.out" 2>&1
 restore_seen=0
 deadline=$((SECONDS + 90))
 while (( SECONDS < deadline )); do

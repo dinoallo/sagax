@@ -2,9 +2,9 @@
 # Deploy sagax-agent into the test cluster. All kubectl calls use the explicit
 # --kubeconfig source, so the global kubeconfig is never modified.
 #
-# CREDENTIAL_MODE=file          mount a pre-provisioned cluster-admin kubeconfig
 # CREDENTIAL_MODE=tokenrequest  let the agent mint a short-lived token through
-#                               the Kubernetes TokenRequest API (recommended)
+#                               the Kubernetes TokenRequest API (default, recommended)
+# CREDENTIAL_MODE=file          mount a pre-provisioned cluster-admin kubeconfig
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -23,7 +23,7 @@ SUMMARY=${SUMMARY:-General E2E test cluster with two amd64 nodes}
 CAPABILITIES=${CAPABILITIES:-k8s-admin}
 INTERVAL=${INTERVAL:-15s}
 
-CREDENTIAL_MODE=${CREDENTIAL_MODE:-file}
+CREDENTIAL_MODE=${CREDENTIAL_MODE:-tokenrequest}
 AGENT_SERVICE_ACCOUNT=${AGENT_SERVICE_ACCOUNT:-sagax-agent}
 TOKEN_SERVICE_ACCOUNT=${TOKEN_SERVICE_ACCOUNT:-sagax-agent-credential}
 CREDENTIAL_CLUSTER_ROLE=${CREDENTIAL_CLUSTER_ROLE:-cluster-admin}

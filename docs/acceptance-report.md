@@ -126,6 +126,6 @@ kubeconfig is never mutated.
 ```bash
 ./scripts/run-broker.sh
 ./scripts/build-agent-image.sh
-./scripts/deploy-agent.sh
+CREDENTIAL_MODE=file ./scripts/deploy-agent.sh
 ./scripts/acceptance.sh
 ```
