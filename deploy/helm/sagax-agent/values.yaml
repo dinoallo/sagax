@@ -85,6 +85,11 @@ credentials:
   kubeconfig: ""
   kubeconfigExistingSecret: ""
 
+  # Both modes: re-send the full kubeconfig to the broker at least this often
+  # even when unchanged (KUBECONFIG_RESEND_INTERVAL), so a broker that lost
+  # its state recovers without an agent restart.
+  kubeconfigResendInterval: 5m
+
   # tokenrequest mode:
   # Name of the credential ServiceAccount. Defaults to "<fullname>-credential".
   tokenServiceAccount: ""

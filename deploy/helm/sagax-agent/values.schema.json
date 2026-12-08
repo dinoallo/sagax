@@ -57,6 +57,7 @@
         "mode": { "type": "string", "enum": ["file", "tokenrequest"] },
         "kubeconfig": { "type": "string" },
         "kubeconfigExistingSecret": { "type": "string" },
+        "kubeconfigResendInterval": { "type": "string" },
         "tokenServiceAccount": { "type": "string" },
         "clusterRole": { "type": "string" },
         "tokenNamespace": { "type": "string" },

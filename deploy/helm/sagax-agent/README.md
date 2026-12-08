@@ -129,6 +129,7 @@ clear: never enable it outside an isolated test environment. An `https://`
 | `credentials.mode` | string | `tokenrequest` | `file` or `tokenrequest` |
 | `credentials.kubeconfig` | string | `""` | Inline kubeconfig (file mode; mutually exclusive with `kubeconfigExistingSecret`) |
 | `credentials.kubeconfigExistingSecret` | string | `""` | Existing kubeconfig Secret (mutually exclusive with `kubeconfig`) |
+| `credentials.kubeconfigResendInterval` | string | `5m` | Both modes: re-send the full kubeconfig at least this often even when unchanged, so a broker that lost its state recovers without an agent restart |
 | `credentials.tokenServiceAccount` | string | `""` | Credential SA; defaults to `<fullname>-credential` |
 | `credentials.clusterRole` | string | `cluster-admin` | ClusterRole bound to the credential SA |
 | `credentials.tokenNamespace` | string | `""` | Credential SA namespace; defaults to the release namespace. The Role/RoleBinding are created there, and the namespace must already exist. The agent ServiceAccount is always referenced in the release namespace; if `serviceAccount.create=false`, that ServiceAccount must exist there |

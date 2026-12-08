@@ -45,6 +45,7 @@ func run() int {
 		serverName         = flag.String("server-name", envString("TLS_SERVER_NAME", ""), "TLS server name override")
 		insecure           = flag.Bool("insecure", envBool("INSECURE", false), "INSECURE: allow a plaintext http:// broker URL (testing only)")
 		interval           = flag.Duration("interval", envDuration("HEARTBEAT_INTERVAL", 15*time.Second), "heartbeat interval")
+		resendInterval     = flag.Duration("kubeconfig-resend-interval", envDuration("KUBECONFIG_RESEND_INTERVAL", agent.DefaultResendInterval), "re-send the full kubeconfig at least this often even when unchanged")
 		timeout            = flag.Duration("timeout", envDuration("HEARTBEAT_TIMEOUT", 10*time.Second), "request timeout")
 		labelsValue        = flag.String("labels", envString("LABELS", ""), "labels as JSON or key=value,key=value")
 		summary            = flag.String("summary", envString("SUMMARY", ""), "cluster summary")
@@ -97,17 +98,18 @@ func run() int {
 			Timeout:            *timeout,
 			Logger:             logger,
 		},
-		CAFile:       *caFile,
-		CertFile:     *certFile,
-		KeyFile:      *keyFile,
-		ServerName:   *serverName,
-		Insecure:     *insecure,
-		Interval:     *interval,
-		Timeout:      *timeout,
-		Labels:       labels,
-		Summary:      *summary,
-		Capabilities: agent.ParseCapabilities(*capabilities),
-		Once:         *once,
+		CAFile:         *caFile,
+		CertFile:       *certFile,
+		KeyFile:        *keyFile,
+		ServerName:     *serverName,
+		Insecure:       *insecure,
+		ResendInterval: *resendInterval,
+		Interval:       *interval,
+		Timeout:        *timeout,
+		Labels:         labels,
+		Summary:        *summary,
+		Capabilities:   agent.ParseCapabilities(*capabilities),
+		Once:           *once,
 	}, logger); err != nil {
 		logger.Printf("agent stopped: %v", err)
 		return 1

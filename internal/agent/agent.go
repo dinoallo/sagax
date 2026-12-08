@@ -16,6 +16,10 @@ import (
 	brokerclient "github.com/dinoallo/sagax/internal/client"
 )
 
+// DefaultResendInterval is how often the agent re-sends the full kubeconfig
+// even when it has not changed.
+const DefaultResendInterval = 5 * time.Minute
+
 // Config is the agent configuration, normally supplied by environment
 // variables in the Deployment.
 type Config struct {
@@ -33,13 +37,18 @@ type Config struct {
 	ServerName       string
 	// Insecure allows a plaintext http:// BrokerURL without a client
 	// certificate. Testing only. https:// brokers always use mTLS.
-	Insecure     bool
-	Interval     time.Duration
-	Timeout      time.Duration
-	Labels       map[string]string
-	Summary      string
-	Capabilities []string
-	Once         bool
+	Insecure bool
+	// ResendInterval re-sends the full kubeconfig at least this often even
+	// when unchanged, so a broker that lost its state (for example a restart
+	// without persistence) recovers without an agent restart.
+	// Defaults to DefaultResendInterval.
+	ResendInterval time.Duration
+	Interval       time.Duration
+	Timeout        time.Duration
+	Labels         map[string]string
+	Summary        string
+	Capabilities   []string
+	Once           bool
 }
 
 // Run reports immediately, then on every interval until ctx is cancelled.
@@ -66,6 +75,9 @@ func Run(ctx context.Context, cfg Config, logger *log.Logger) error {
 	}
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 10 * time.Second
+	}
+	if cfg.ResendInterval <= 0 {
+		cfg.ResendInterval = DefaultResendInterval
 	}
 	if logger == nil {
 		logger = log.New(os.Stderr, "", log.LstdFlags|log.LUTC)
@@ -94,8 +106,10 @@ func Run(ctx context.Context, cfg Config, logger *log.Logger) error {
 		cfg.Capabilities = []string{api.CapabilityK8sAdmin}
 	}
 
-	var lastHash string
-	first := true
+	var (
+		lastHash     string
+		lastFullSend time.Time // zero until the first heartbeat that carried the kubeconfig
+	)
 	send := func() error {
 		kubeconfig, err := provider.Kubeconfig(ctx)
 		if err != nil {
@@ -103,7 +117,12 @@ func Run(ctx context.Context, cfg Config, logger *log.Logger) error {
 		}
 		sum := sha256.Sum256([]byte(kubeconfig))
 		hash := hex.EncodeToString(sum[:])
-		include := first || hash != lastHash
+		now := time.Now()
+		// Carry the kubeconfig on the first heartbeat (lastFullSend is zero),
+		// whenever it changed, and periodically even when it did not. The
+		// broker keeps the last kubeconfig it saw, but it can lose that state
+		// on restart; the periodic resend makes that recover by itself.
+		include := hash != lastHash || now.Sub(lastFullSend) >= cfg.ResendInterval
 		req := api.HeartbeatRequest{
 			ClusterName:  cfg.ClusterName,
 			ClusterUID:   cfg.ClusterUID,
@@ -112,7 +131,7 @@ func Run(ctx context.Context, cfg Config, logger *log.Logger) error {
 			Labels:       cfg.Labels,
 			Summary:      cfg.Summary,
 			Capabilities: cfg.Capabilities,
-			ReportedAt:   time.Now().UTC(),
+			ReportedAt:   now.UTC(),
 		}
 		if include {
 			req.Kubeconfig = kubeconfig
@@ -121,7 +140,9 @@ func Run(ctx context.Context, cfg Config, logger *log.Logger) error {
 			return err
 		}
 		lastHash = hash
-		first = false
+		if include {
+			lastFullSend = now
+		}
 		logger.Printf("heartbeat sent cluster=%s uid=%s kubeconfig=%t", cfg.ClusterName, cfg.ClusterUID, include)
 		return nil
 	}

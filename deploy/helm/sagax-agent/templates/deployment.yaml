@@ -92,6 +92,8 @@ spec:
               value: {{ .Values.cluster.namespace | quote }}
             - name: KUBECONFIG_SOURCE
               value: {{ .Values.credentials.mode | quote }}
+            - name: KUBECONFIG_RESEND_INTERVAL
+              value: {{ .Values.credentials.kubeconfigResendInterval | quote }}
             {{- with .Values.broker.serverName }}
             - name: TLS_SERVER_NAME
               value: {{ . | quote }}

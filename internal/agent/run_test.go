@@ -193,3 +193,64 @@ func TestRunInsecurePlaintextBroker(t *testing.T) {
 		t.Fatalf("expected certificate error, got %v", err)
 	}
 }
+
+// TestRunResendsKubeconfigPeriodically checks that unchanged heartbeats omit
+// the kubeconfig but it is re-sent at least once per ResendInterval, so a
+// broker that lost its state recovers without an agent restart.
+func TestRunResendsKubeconfigPeriodically(t *testing.T) {
+	var mu sync.Mutex
+	var withKubeconfig, withoutKubeconfig int
+	brokerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != api.PathHeartbeat {
+			http.NotFound(w, r)
+			return
+		}
+		var req api.HeartbeatRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode heartbeat: %v", err)
+		}
+		mu.Lock()
+		if req.Kubeconfig != "" {
+			withKubeconfig++
+		} else {
+			withoutKubeconfig++
+		}
+		mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer brokerSrv.Close()
+
+	kubeconfigPath := filepath.Join(t.TempDir(), "kubeconfig")
+	if err := os.WriteFile(kubeconfigPath, []byte("apiVersion: v1\nkind: Config\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// ~15 heartbeats over 300ms; a full send every 75ms yields >= 3 full
+	// sends and several omitted ones in between.
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	err := Run(ctx, Config{
+		BrokerURL:        brokerSrv.URL,
+		Insecure:         true,
+		ClusterName:      "a",
+		ClusterUID:       "uid-a",
+		KubeconfigSource: KubeconfigSourceFile,
+		Kubeconfig:       kubeconfigPath,
+		Interval:         20 * time.Millisecond,
+		ResendInterval:   75 * time.Millisecond,
+		Timeout:          2 * time.Second,
+	}, log.New(io.Discard, "", 0))
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	mu.Lock()
+	full, omitted := withKubeconfig, withoutKubeconfig
+	mu.Unlock()
+	if full < 3 {
+		t.Fatalf("expected the kubeconfig to be re-sent periodically, got %d full sends", full)
+	}
+	if omitted < 2 {
+		t.Fatalf("expected unchanged heartbeats to omit the kubeconfig, got %d omitted", omitted)
+	}
+}

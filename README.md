@@ -431,6 +431,12 @@ get independent paths even when launched by the same tool.
 | `file` (default) | `--kubeconfig-source=file` or `KUBECONFIG_SOURCE=file` | `ADMIN_KUBECONFIG` file or Secret | Existing kubeconfig; `server` rewritten to `EXTERNAL_API_SERVER` |
 | `tokenrequest` | `--kubeconfig-source=tokenrequest` or `KUBECONFIG_SOURCE=tokenrequest` | Pod service account token plus RBAC from `CREDENTIAL_MODE=tokenrequest` | Short-lived token for `sagax-agent-credential`, rotated automatically |
 
+The agent sends the full kubeconfig on its first heartbeat, whenever its
+content changes, and at least every `KUBECONFIG_RESEND_INTERVAL` (default
+`5m`). The broker keeps the last kubeconfig it saw, but a restart without
+persistence forgets it; the periodic resend makes that recover without an
+agent restart. Until then `sagax use` fails with `credentials_unavailable`.
+
 ### Agent environment variables
 
 | Variable | Purpose |
@@ -440,6 +446,7 @@ get independent paths even when launched by the same tool.
 | `EXTERNAL_API_SERVER` | API server written into the kubeconfig; must be externally reachable over https |
 | `DEFAULT_NAMESPACE` | Default namespace reported to the broker |
 | `KUBECONFIG_SOURCE` | `file` (default) or `tokenrequest` |
+| `KUBECONFIG_RESEND_INTERVAL` | Re-send the full kubeconfig at least this often even when unchanged (default `5m`) |
 | `ADMIN_KUBECONFIG` | Kubeconfig path (file mode) |
 | `CA_FILE`, `CERT_FILE`, `KEY_FILE` | Broker mTLS material |
 | `TLS_SERVER_NAME` | Optional broker TLS server name override |

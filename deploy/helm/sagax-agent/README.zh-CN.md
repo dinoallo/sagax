@@ -123,6 +123,7 @@ Secret 已经存在，请使用 `tls.existingSecret`，避免 Helm 尝试接管�
 | `credentials.mode` | string | `tokenrequest` | `file` 或 `tokenrequest` |
 | `credentials.kubeconfig` | string | `""` | 内联 kubeconfig（file 模式；与 `kubeconfigExistingSecret` 互斥） |
 | `credentials.kubeconfigExistingSecret` | string | `""` | 已有 kubeconfig Secret（与 `kubeconfig` 互斥） |
+| `credentials.kubeconfigResendInterval` | string | `5m` | 两种模式通用：至少每隔该时长重发一次完整 kubeconfig，即使内容未变，使丢失状态的 Broker 无需重启 Agent 即可恢复 |
 | `credentials.tokenServiceAccount` | string | `""` | 凭据 SA；默认 `<fullname>-credential` |
 | `credentials.clusterRole` | string | `cluster-admin` | 绑定到凭据 SA 的 ClusterRole |
 | `credentials.tokenNamespace` | string | `""` | 凭据 SA 命名空间；默认 release 命名空间。Role/RoleBinding 会创建在该命名空间，命名空间必须已存在。Agent ServiceAccount 始终引用 release 命名空间；如果 `serviceAccount.create=false`，该 ServiceAccount 必须已存在于 release 命名空间 |

@@ -56,10 +56,14 @@ for machine state.
    user did not name a cluster, choose a healthy cluster whose `labels` and
    `summary` match the task.
 3. **Circuit-break on unavailable clusters.** If `sagax use` or `sagax exec`
-   exits with code `3`, the cluster is `stale` or `offline`. Stop immediately;
-   do not retry. Tell the user that the cluster may be destroyed or
-   network-isolated, include `last_seen_at`, and list `healthy_clusters` from
-   the JSON error.
+   exits with code `3` with error `cluster_unavailable`, the cluster is
+   `stale` or `offline`. Stop immediately; do not retry. Tell the user that the
+   cluster may be destroyed or network-isolated, include `last_seen_at`, and
+   list `healthy_clusters` from the JSON error. If the error is
+   `credentials_unavailable` instead, the cluster is healthy but the broker
+   has no kubeconfig for it yet (for example after a broker restart without
+   persistence); the agent re-sends it within its resend interval, so tell the
+   user to retry in a few minutes or restart that cluster's agent.
 4. **Isolate every session.** Use `sagax exec` for one-off commands. For
    several commands, export `KUBECONFIG` from `sagax use --print-path` in that
    shell only. Never edit `~/.kube/config` and never copy credentials into the
@@ -75,6 +79,7 @@ for machine state.
 | 1 | General runtime error (invalid arguments, mTLS/network failure, broker error, local failure) | Inspect stderr; check certificates and broker connectivity. |
 | 2 | Target cluster not found (HTTP 404) | Read `healthy_clusters` from the error JSON and check the name. |
 | 3 | Target cluster unavailable (`stale` / `offline`, HTTP 409) | Circuit-break. Do not retry. Report `last_seen_at` and `healthy_clusters`. |
+| 3 | Credentials not reported yet (`credentials_unavailable`, HTTP 409) | The cluster is healthy; the agent re-sends the kubeconfig within its resend interval. Retry later or restart the agent. |
 
 `sagax exec` passes through the child process exit code. A child that returns
 `3` is not necessarily a sagax circuit-break; inspect stderr for the `sagax:`

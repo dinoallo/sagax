@@ -118,6 +118,7 @@ helm-test:
 	@grep -q 'tolerations:' $(AGENT_RENDER)
 	@grep -q 'affinity:' $(AGENT_RENDER)
 	@grep -q 'automountServiceAccountToken: true' $(AGENT_RENDER)
+	@grep -q 'KUBECONFIG_RESEND_INTERVAL' $(AGENT_RENDER)
 	$(HELM) template sagax-agent deploy/helm/sagax-agent \
 	  --set broker.url=https://broker.example.com:8443 \
 	  --set cluster.name=a --set cluster.uid=uid-a \
