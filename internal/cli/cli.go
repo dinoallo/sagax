@@ -20,8 +20,8 @@ import (
 
 	"github.com/dinoallo/sagax/internal/api"
 	brokerclient "github.com/dinoallo/sagax/internal/client"
-	"github.com/dinoallo/sagax/skills"
 	"github.com/dinoallo/sagax/internal/version"
+	"github.com/dinoallo/sagax/skills"
 )
 
 // Deterministic exit codes. Keep these stable; Codex and other agents rely on
