@@ -34,7 +34,7 @@ The local `sagax` CLI discovers healthy clusters and materializes a
 |--------|---------|---------|
 | `sagaxd` | `cmd/sagaxd` | mTLS broker: heartbeat ingestion, cluster/SSH registries, status sweeper, credential distribution, SSH certificate signing |
 | `sagax-agent` | `cmd/sagax-agent` | Cluster-side reporter: reads a pre-provisioned kubeconfig or mints a short-lived service account token, sends heartbeats every 15s, and can report node SSH targets |
-| `sagax` | `cmd/sagax` | AI-friendly CLI: discovery, session-isolated `KUBECONFIG` and SSH config, `exec`/`ssh`, embedded skill/rules |
+| `sagax` | `cmd/sagax` | AI-friendly CLI: discovery, `status`, session-isolated `KUBECONFIG` and SSH config, `exec`/`ssh`, embedded skill/rules and Codex approval-rule installer |
 
 ## Features
 
@@ -66,7 +66,9 @@ The local `sagax` CLI discovers healthy clusters and materializes a
   current `healthy_clusters` (or `healthy_targets` for SSH), so an AI can
   switch or ask without retrying.
 - **Codex integration**: `sagax skill install` and `sagax instructions` embed
-  the usage contract and Kubernetes discovery rules.
+  the usage contract and Kubernetes discovery rules; `sagax rules install`
+  writes a persistent Codex `prefix_rule` so routine `sagax` calls stop
+  prompting for sandbox approval.
 
 ## Quick start
 
@@ -113,11 +115,13 @@ session-scoped credentials on its own:
 ```bash
 sagax skill install --scope project
 sagax instructions --write --scope project
+sagax rules install   # optional: stop per-call approval prompts for sagax
 ```
 
 In a plain shell you do the same by hand:
 
 ```bash
+sagax status --json                              # broker, identity, and clusters in one call
 sagax exec a -- kubectl get nodes                 # one command
 export KUBECONFIG="$(sagax use a --print-path)"   # several commands
 kubectl get pods -A

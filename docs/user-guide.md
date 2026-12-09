@@ -102,6 +102,10 @@ another cluster. Exit code `4` means this machine has no usable client
 identity: ask the operator for an enrollment token and run `sagax login`
 instead of retrying (see [Exit codes](#exit-codes)).
 
+`sagax status --json` is a one-call alternative when you also want the broker
+URL, config path, identity expiry, and a cluster health summary. It reports the
+local identity even when the broker is unreachable.
+
 ## SSH into a node
 
 If the operator enabled SSH target reporting, the same identity can reach the
@@ -167,6 +171,7 @@ Standard output is machine-readable. Human diagnostics go to stderr.
 | `sagax token new [--ttl T] [--max-uses N] [--subject NAME] [--ca F] [--out F]` | Operator only: mints a one-time enrollment token without contacting the broker |
 | `sagax ls [--json]` | `GET /v1/clusters`; non-TTY defaults to compact JSON |
 | `sagax discover [--json]` | Alias for `ls` |
+| `sagax status [--json]` | Broker URL, config path, identity expiry, cluster list, and health summary in one call |
 | `sagax use <cluster> [--print-path]` | Validates `healthy`, writes `/tmp/sagax-<session>-<cluster>/kubeconfig` (`0600`), prints the path |
 | `sagax exec <cluster> -- <cmd...>` | Health check, temporary kubeconfig, `KUBECONFIG` injection, child exit-code passthrough |
 | `sagax ssh ls [--json]` | `GET /v1/ssh/targets`; non-TTY defaults to compact JSON |
@@ -175,6 +180,8 @@ Standard output is machine-readable. Human diagnostics go to stderr.
 | `sagax skill install [--scope user\|project]` | Writes embedded `SKILL.md` |
 | `sagax skill print` | Prints embedded `SKILL.md` |
 | `sagax instructions [--scope user\|project] [--write]` | Prints or writes the embedded `AGENTS.md` contract |
+| `sagax rules print [--decision allow\|prompt] [--subcommands LIST]` | Prints the bundled Codex `prefix_rule` |
+| `sagax rules install [--scope user\|project] [--decision allow\|prompt] [--subcommands LIST]` | Writes the rule to `$CODEX_HOME/rules/sagax.rules` or `.codex/rules/sagax.rules` |
 | `sagax version` | Prints version |
 
 ### Configuration file
@@ -313,6 +320,52 @@ such as `npx skills add dinoallo/sagax`, work too). `skills/sagax/AGENTS.md`
 is a block to paste into your own `AGENTS.md` yourself. Prefer
 `sagax skill install` when the binary is available, because it always ships
 the version that matches the CLI.
+
+### Persistent Codex approval rule
+
+Codex runs `sagax` outside the sandbox because it needs network access to the
+broker. With a `network_access = false` profile, every call prompts for
+approval. The CLI can install a persistent `prefix_rule` for the routine
+subcommands:
+
+```bash
+sagax rules print                    # review the exact rule first
+sagax rules install --scope user     # default: $CODEX_HOME/rules/sagax.rules
+# or, for a repository with a trusted .codex layer:
+sagax rules install --scope project  # ./.codex/rules/sagax.rules
+```
+
+The default rule covers `ls`, `discover`, `status`, `use`, and `exec`:
+
+```python
+prefix_rule(
+    pattern = ["sagax", ["discover", "exec", "ls", "status", "use"]],
+    decision = "allow",
+    justification = "Allow sagax commands outside the sandbox without prompting: discover, exec, ls, status, use",
+)
+```
+
+Restart Codex after installing, then verify the match:
+
+```bash
+codex execpolicy check --pretty \
+  --rules ~/.codex/rules/sagax.rules \
+  -- sagax status --json
+```
+
+- `--scope user` writes under `~/.codex/rules/` (or `$CODEX_HOME/rules/`) and
+  applies to every Codex session of that user.
+- `--scope project` writes `.codex/rules/sagax.rules` in the current directory.
+  Codex loads project rules only when the project `.codex` layer is trusted.
+- `allow` means matching commands run outside the sandbox without prompting.
+  `sagax exec` runs arbitrary `kubectl` commands with cluster-admin credentials,
+  so review the rule first. Use `--decision prompt` to keep a per-call
+  confirmation, or `--subcommands` to narrow the prefix.
+- The rule matches the command prefix as invoked. Keep global flags after the
+  subcommand (`sagax ls --json`, not `sagax --config ... ls`) so the prefix
+  still matches.
+- Re-running `sagax rules install` replaces only the marked block; other rules
+  in the same file are preserved. Delete the block to remove the rule.
 
 ## Session isolation
 

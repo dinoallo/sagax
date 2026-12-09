@@ -89,6 +89,10 @@ kubectl get pods -A
 表示这台机器没有可用的客户端身份：向运维方索取一次性 token 并执行
 `sagax login`，不要重试（见[退出码](#退出码)）。
 
+如果还想同时查看 Broker URL、配置路径、身份证书有效期和集群健康汇总，
+可以用 `sagax status --json` 一次获取。即使 Broker 不可达，它也会报告本地身份
+信息。
+
 ## SSH 登录节点
 
 如果运维方开启了 SSH 目标上报，同一份身份也可以通过 SSH 登录 Kubernetes
@@ -146,6 +150,7 @@ SSH 配置会固定 Agent 上报的 host key（`StrictHostKeyChecking yes`，
 | `sagax token new [--ttl T] [--max-uses N] [--subject NAME] [--ca F] [--out F]` | 仅运维：离线生成一次性签发 token，不访问 Broker |
 | `sagax ls [--json]` | `GET /v1/clusters`；非 TTY 默认输出紧凑 JSON |
 | `sagax discover [--json]` | `ls` 的别名 |
+| `sagax status [--json]` | 一次输出 Broker URL、配置路径、身份有效期、集群列表和健康汇总 |
 | `sagax use <cluster> [--print-path]` | 校验集群 `healthy`，写入 `/tmp/sagax-<session>-<cluster>/kubeconfig`（`0600`），打印路径 |
 | `sagax exec <cluster> -- <cmd...>` | 健康检查、临时 kubeconfig、注入 `KUBECONFIG`、透传子进程退出码 |
 | `sagax ssh ls [--json]` | `GET /v1/ssh/targets`；非 TTY 默认输出紧凑 JSON |
@@ -154,6 +159,8 @@ SSH 配置会固定 Agent 上报的 host key（`StrictHostKeyChecking yes`，
 | `sagax skill install [--scope user\|project]` | 写入内嵌的 `SKILL.md` |
 | `sagax skill print` | 打印内嵌的 `SKILL.md` |
 | `sagax instructions [--scope user\|project] [--write]` | 打印或写入内嵌的 `AGENTS.md` 约定 |
+| `sagax rules print [--decision allow\|prompt] [--subcommands LIST]` | 打印内嵌的 Codex `prefix_rule` |
+| `sagax rules install [--scope user\|project] [--decision allow\|prompt] [--subcommands LIST]` | 写入 `$CODEX_HOME/rules/sagax.rules` 或 `.codex/rules/sagax.rules` |
 | `sagax version` | 打印版本号 |
 
 ### 配置文件
@@ -281,6 +288,49 @@ sagax instructions --write --scope user     # ~/.codex/AGENTS.md
 工具，例如 `npx skills add dinoallo/sagax`，也可以）。`skills/sagax/AGENTS.md`
 是一段需要自己粘贴进 `AGENTS.md` 的内容。有二进制时优先用
 `sagax skill install`，它写出的版本总是和 CLI 一致。
+
+### 持久化 Codex 审批规则
+
+Codex 需要访问 Broker，因此 `sagax` 会在沙箱外运行。在默认的
+`network_access = false` 配置下，每次调用都会弹出审批。CLI 可以为日常子命令
+安装一条持久化的 `prefix_rule`：
+
+```bash
+sagax rules print                    # 先检查将要安装的规则
+sagax rules install --scope user     # 默认：$CODEX_HOME/rules/sagax.rules
+# 或者，在 .codex 层已被信任的仓库里：
+sagax rules install --scope project  # ./.codex/rules/sagax.rules
+```
+
+默认规则覆盖 `ls`、`discover`、`status`、`use` 和 `exec`：
+
+```python
+prefix_rule(
+    pattern = ["sagax", ["discover", "exec", "ls", "status", "use"]],
+    decision = "allow",
+    justification = "Allow sagax commands outside the sandbox without prompting: discover, exec, ls, status, use",
+)
+```
+
+安装后重启 Codex，然后用下面的命令验证匹配结果：
+
+```bash
+codex execpolicy check --pretty \
+  --rules ~/.codex/rules/sagax.rules \
+  -- sagax status --json
+```
+
+- `--scope user` 写入 `~/.codex/rules/`（或 `$CODEX_HOME/rules/`），对该用户的
+  所有 Codex session 生效。
+- `--scope project` 写入当前目录的 `.codex/rules/sagax.rules`。Codex 只在项目
+  `.codex` 层被信任时才加载项目规则。
+- `allow` 表示匹配的命令会在沙箱外运行且不再提示。`sagax exec` 会用
+  cluster-admin 凭据执行任意 `kubectl` 命令，所以安装前请先检查规则。可以用
+  `--decision prompt` 保留逐次确认，或用 `--subcommands` 缩小前缀范围。
+- 规则按实际调用的命令前缀匹配。请把全局 flag 放在子命令之后
+  （`sagax ls --json`，而不是 `sagax --config ... ls`），否则前缀匹配不上。
+- 重复执行 `sagax rules install` 只会替换标记块，同一文件里的其他规则会保留。
+  删除标记块即可移除该规则。
 
 ## Session 隔离
 

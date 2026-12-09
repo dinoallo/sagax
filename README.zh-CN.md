@@ -29,7 +29,7 @@ token）；本地 `sagax` CLI 自动发现健康集群，并把凭据写入当�
 |--------|--------|------|
 | `sagaxd` | `cmd/sagaxd` | mTLS Broker：接收心跳、维护集群/SSH 注册表、执行 healthy/stale/offline 状态判定、分发凭据、签发 SSH 证书 |
 | `sagax-agent` | `cmd/sagax-agent` | 集群侧上报组件：读取预置 kubeconfig 或通过 TokenRequest 签发短期 token，默认每 15s 发送心跳，也可上报节点 SSH 目标 |
-| `sagax` | `cmd/sagax` | AI 友好的本地 CLI：集群发现、Session 隔离的 `KUBECONFIG` 和 SSH 配置、`exec`/`ssh`、内嵌 Skill/规则 |
+| `sagax` | `cmd/sagax` | AI 友好的本地 CLI：集群发现、`status`、Session 隔离的 `KUBECONFIG` 和 SSH 配置、`exec`/`ssh`、内嵌 Skill/规则、Codex 审批规则安装器 |
 
 ## 特性
 
@@ -57,7 +57,8 @@ token）；本地 `sagax` CLI 自动发现健康集群，并把凭据写入当�
   `healthy_clusters`（SSH 则是 `healthy_targets`），AI 可以直接切换目标或询问
   用户，而不必重试。
 - **Codex 集成**：`sagax skill install` 和 `sagax instructions` 内嵌了使用约定
-  和 Kubernetes 集群发现规则。
+  和 Kubernetes 集群发现规则；`sagax rules install` 写入一条持久化的 Codex
+  `prefix_rule`，让日常 `sagax` 调用不再每次申请沙箱审批。
 
 ## 快速开始
 
@@ -100,11 +101,13 @@ Codex session 都会自动发现集群，并使用 session 隔离的凭据：
 ```bash
 sagax skill install --scope project
 sagax instructions --write --scope project
+sagax rules install   # 可选：让日常 sagax 调用不再逐次审批
 ```
 
 在普通 shell 里则手动执行同样的步骤：
 
 ```bash
+sagax status --json                              # 一次查看 Broker、身份和全部集群
 sagax exec a -- kubectl get nodes                 # 执行单条命令
 export KUBECONFIG="$(sagax use a --print-path)"   # 执行多条命令
 kubectl get pods -A

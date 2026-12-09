@@ -105,6 +105,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	switch cmd {
 	case "ls", "discover":
 		return runList(ctx, opts, rest, stdout, stderr)
+	case "status":
+		return runStatus(ctx, opts, rest, stdout, stderr)
 	case "use":
 		return runUse(ctx, opts, rest, stdout, stderr)
 	case "exec":
@@ -121,6 +123,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return runInstructions(rest, stdout, stderr)
 	case "ssh":
 		return runSSH(ctx, opts, rest, stdout, stderr)
+	case "rules":
+		return runRules(rest, stdout, stderr)
 	case "version", "--version", "-v":
 		fmt.Fprintf(stdout, "sagax %s\n", version.Version)
 		return ExitSuccess
@@ -522,6 +526,7 @@ Commands:
   token new [--ttl T] [--ca F]    Mint a one-time enrollment token
   ls [--json]                     List registered clusters and live status
   discover [--json]               Alias for ls
+  status [--json]                 Show broker, identity, and cluster status
   use <cluster> [--print-path]    Write a session-scoped kubeconfig
   exec <cluster> -- <cmd...>      Run a command with KUBECONFIG injected
   ssh ls [--json]                 List SSH targets and live status
@@ -534,6 +539,9 @@ Commands:
   skill print                     Print the embedded SKILL.md
   instructions [--scope user|project] [--write]
                                   Print or write the AGENTS.md contract
+  rules print                     Print the bundled Codex approval rule
+  rules install [--scope user|project]
+                                  Write the rule under $CODEX_HOME/rules or .codex/rules
   version                         Print the version
 
 Global flags (also available as SAGAX_* environment variables):

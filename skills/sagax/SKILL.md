@@ -63,6 +63,10 @@ Standard output is machine-readable: JSON for `ls`, a file path for `use
 output for `exec`. Human-readable diagnostics go to stderr. Do not parse stderr
 for machine state.
 
+`sagax status --json` returns the broker URL, config path, local identity
+expiry, and every cluster's status in one call. It also reports the local
+identity when the broker is unreachable.
+
 ## Mandatory workflow
 
 1. **Discover first.** Run `sagax ls --json` before any Kubernetes operation.
@@ -195,3 +199,18 @@ ask an operator to grant access.
   for a one-time enrollment token and run
   `SAGAX_ENROLL_TOKEN=<token> sagax login <broker-url>`. Never retry a `4`, and
   never print or log the token.
+
+## Codex approval rules
+
+If Codex prompts for every `sagax` command because the sandbox blocks network
+access, review and install the bundled rule once:
+
+```bash
+sagax rules print
+sagax rules install --scope user
+```
+
+Restart Codex after installing. The default rule covers `ls`, `discover`,
+`status`, `use`, and `exec`; it does not cover `login`. Use `sagax rules install
+--scope project` only when the project `.codex` layer is trusted, and review the
+rule first because `allow` also covers `sagax exec` (arbitrary `kubectl`).
