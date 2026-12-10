@@ -90,7 +90,10 @@ func (s *Server) handleSSHSign(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if target.Status != api.StatusHealthy {
+	// The heartbeat gate is a circuit-breaker for automation, not an
+	// authorization check: the policy below and the client's pinned host key
+	// still apply. allow_stale opts out of it for node recovery and is logged.
+	if target.Status != api.StatusHealthy && !req.AllowStale {
 		lastSeen := target.LastSeenAt
 		writeError(w, http.StatusConflict, api.Error{
 			Error:          api.ErrorSSHTargetUnavailable,
@@ -101,6 +104,7 @@ func (s *Server) handleSSHSign(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	// A missing host key has no override: the client cannot pin the host.
 	if strings.TrimSpace(target.HostKey) == "" {
 		lastSeen := target.LastSeenAt
 		writeError(w, http.StatusConflict, api.Error{
@@ -150,8 +154,13 @@ func (s *Server) handleSSHSign(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	expiresAt := time.Unix(int64(cert.ValidBefore), 0).UTC()
-	s.logger.Printf("ssh sign issued subject=%s target=%s principals=%s expires=%s",
-		subject, target.Name, strings.Join(allowed, ","), expiresAt.Format(time.RFC3339))
+	if target.Status == api.StatusHealthy {
+		s.logger.Printf("ssh sign issued subject=%s target=%s principals=%s expires=%s",
+			subject, target.Name, strings.Join(allowed, ","), expiresAt.Format(time.RFC3339))
+	} else {
+		s.logger.Printf("ssh sign issued subject=%s target=%s principals=%s expires=%s allow_stale=true target_status=%s",
+			subject, target.Name, strings.Join(allowed, ","), expiresAt.Format(time.RFC3339), target.Status)
+	}
 	writeJSON(w, http.StatusOK, api.SSHSignResponse{
 		Target:      target,
 		Certificate: sshca.CertificateLine(cert),

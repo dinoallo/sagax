@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/dinoallo/sagax/internal/api"
+	brokerclient "github.com/dinoallo/sagax/internal/client"
 	"github.com/dinoallo/sagax/internal/sshca"
 
 	"golang.org/x/crypto/ssh"
@@ -65,9 +66,18 @@ Commands:
                                   Write a session-scoped SSH config and print its path
   <target> [--user USER] [--mux] [-- <cmd...>]
                                   SSH into a target with a short-lived certificate
+  <target> --check [--json] [--check-timeout DUR]
+                                  Run a read-only node health check instead of a shell
 
 The private key is generated per session under /tmp/sagax-<session>-ssh-<target>/
 and never leaves this machine. The broker only signs the public key.
+
+--allow-stale reaches a target whose heartbeat is stale or offline (node
+recovery). The host key pin and the broker's SSH policy still apply.
+
+--check reports whether PID 1 answers, plus load, memory, and root filesystem
+usage. It exits 0 when the node is reachable with no critical finding, and 6
+when it is unreachable or a check is critical. The probe is read-only.
 
 --mux is opt-in and reuses one SSH connection for repeated commands to the same
 target. While the master is alive (--mux-persist, default 60s, max 5m), the
@@ -107,8 +117,9 @@ func runSSHUse(ctx context.Context, opts *Options, args []string, stdout, stderr
 	fs := newFlagSet("ssh use", opts, stderr)
 	user := fs.String("user", defaultSSHUser, "SSH login user (must be offered by the target and allowed by policy)")
 	force := fs.Bool("force", false, "request a new certificate even if the cached one is still valid")
+	allowStale := fs.Bool("allow-stale", false, "use the target even if its heartbeat is stale or offline (node recovery)")
 	mux, muxPersist := addSSHMuxFlags(fs)
-	usage := "sagax ssh use <target> [--user USER] [--force] [--mux [--mux-persist DUR]]"
+	usage := "sagax ssh use <target> [--user USER] [--force] [--allow-stale] [--mux [--mux-persist DUR]]"
 	fs.Usage = func() { printCommandUsage(stderr, "ssh use", usage) }
 	targetName, err := parseSSHCommand(fs, args)
 	if err != nil {
@@ -120,12 +131,12 @@ func runSSHUse(ctx context.Context, opts *Options, args []string, stdout, stderr
 		printLocalError(stderr, err)
 		return ExitGeneral
 	}
-	configPath, _, code := sshUsePath(ctx, opts, targetName, *user, *force, muxSettings, stdout, stderr)
+	configPath, _, target, code := sshUsePath(ctx, opts, targetName, *user, *force, *allowStale, muxSettings, stdout, stderr)
 	if code != ExitSuccess {
 		return code
 	}
 	fmt.Fprintln(stdout, configPath)
-	fmt.Fprintf(stderr, "sagax: SSH target %q is healthy; user=%s\n", targetName, *user)
+	fmt.Fprintf(stderr, "sagax: SSH target %q is %s; user=%s\n", targetName, target.Status, *user)
 	if muxSettings.Enabled {
 		fmt.Fprintf(stderr, "sagax: SSH mux enabled; idle master persists for %s\n", muxSettings.Persist)
 	}
@@ -148,8 +159,12 @@ func runSSHExec(ctx context.Context, opts *Options, args []string, stdout, stder
 	fs := newFlagSet("ssh", opts, stderr)
 	user := fs.String("user", defaultSSHUser, "SSH login user")
 	force := fs.Bool("force", false, "request a new certificate even if the cached one is still valid")
+	allowStale := fs.Bool("allow-stale", false, "use the target even if its heartbeat is stale or offline (node recovery)")
 	mux, muxPersist := addSSHMuxFlags(fs)
-	usage := "sagax ssh <target> [--user USER] [--mux [--mux-persist DUR]] [-- <command...>]"
+	check := fs.Bool("check", false, "run a read-only node health check instead of a shell or command")
+	checkTimeout := fs.Duration("check-timeout", defaultSSHCheckTimeout, "overall deadline for --check")
+	jsonOut := fs.Bool("json", false, "emit compact JSON for --check (default when stdout is not a TTY)")
+	usage := "sagax ssh <target> [--user USER] [--allow-stale] [--mux [--mux-persist DUR]] [--check [--check-timeout DUR] [--json]] [-- <command...>]"
 	fs.Usage = func() { printCommandUsage(stderr, "ssh", usage) }
 	if err := fs.Parse(rest); err != nil {
 		return ExitGeneral
@@ -158,12 +173,20 @@ func runSSHExec(ctx context.Context, opts *Options, args []string, stdout, stder
 		fmt.Fprintf(stderr, "sagax: unexpected arguments: %v\n", fs.Args())
 		return ExitGeneral
 	}
+	if err := validateSSHExecFlags(fs, *check, *mux, *checkTimeout, cmdArgs); err != nil {
+		printLocalError(stderr, err)
+		printCommandUsage(stderr, "ssh", usage)
+		return ExitGeneral
+	}
 	muxSettings, err := resolveSSHMux(*mux, *muxPersist)
 	if err != nil {
 		printLocalError(stderr, err)
 		return ExitGeneral
 	}
-	configPath, socketPath, code := sshUsePath(ctx, opts, targetName, *user, *force, muxSettings, stdout, stderr)
+	if *check {
+		return runSSHCheck(ctx, opts, targetName, *user, *allowStale, *checkTimeout, *jsonOut || !isTerminal(stdout), stdout, stderr)
+	}
+	configPath, socketPath, _, code := sshUsePath(ctx, opts, targetName, *user, *force, *allowStale, muxSettings, stdout, stderr)
 	if code != ExitSuccess {
 		return code
 	}
@@ -195,6 +218,35 @@ func runSSHExec(ctx context.Context, opts *Options, args []string, stdout, stder
 	return ExitSuccess
 }
 
+// validateSSHExecFlags rejects the combinations --check cannot use.
+func validateSSHExecFlags(fs *flag.FlagSet, check, mux bool, checkTimeout time.Duration, cmdArgs []string) error {
+	if !check {
+		var requires []string
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "json" || f.Name == "check-timeout" {
+				requires = append(requires, "--"+f.Name)
+			}
+		})
+		if len(requires) == 1 {
+			return fmt.Errorf("%s requires --check", requires[0])
+		}
+		if len(requires) > 1 {
+			return fmt.Errorf("%s require --check", strings.Join(requires, " and "))
+		}
+		return nil
+	}
+	if len(cmdArgs) > 0 {
+		return errors.New("--check cannot be combined with a command")
+	}
+	if mux {
+		return errors.New("--check cannot be combined with --mux")
+	}
+	if checkTimeout <= 0 {
+		return errors.New("--check-timeout must be positive")
+	}
+	return nil
+}
+
 func parseSSHCommand(fs *flag.FlagSet, args []string) (string, error) {
 	if len(args) == 0 {
 		return "", fmt.Errorf("target is required")
@@ -220,16 +272,17 @@ func parseSSHCommand(fs *flag.FlagSet, args []string) (string, error) {
 
 // sshUsePath materializes a session-scoped SSH config, reusing a cached
 // certificate while it has more than five minutes left and the target's host
-// key has not changed.
-func sshUsePath(ctx context.Context, opts *Options, targetName, user string, force bool, mux sshMuxSettings, stdout, stderr io.Writer) (string, string, int) {
+// key has not changed. With allowStale the heartbeat circuit-breaker is
+// skipped for stale and offline targets.
+func sshUsePath(ctx context.Context, opts *Options, targetName, user string, force, allowStale bool, mux sshMuxSettings, stdout, stderr io.Writer) (string, string, api.SSHTarget, int) {
 	c, code := dialBroker(ctx, opts, stderr)
 	if c == nil {
-		return "", "", code
+		return "", "", api.SSHTarget{}, code
 	}
 	targets, err := c.SSHTargets(ctx)
 	if err != nil {
 		printAPIError(stdout, stderr, err)
-		return "", "", exitCodeFor(err)
+		return "", "", api.SSHTarget{}, exitCodeFor(err)
 	}
 	var target api.SSHTarget
 	found := false
@@ -247,9 +300,9 @@ func sshUsePath(ctx context.Context, opts *Options, targetName, user string, for
 			HealthyTargets: healthySSHTargetNames(targets),
 		}
 		printSSHError(stdout, stderr, e)
-		return "", "", ExitClusterNotFound
+		return "", "", api.SSHTarget{}, ExitClusterNotFound
 	}
-	if target.Status != api.StatusHealthy {
+	if target.Status != api.StatusHealthy && !allowStale {
 		lastSeen := target.LastSeenAt
 		e := api.Error{
 			Error:          api.ErrorSSHTargetUnavailable,
@@ -259,7 +312,7 @@ func sshUsePath(ctx context.Context, opts *Options, targetName, user string, for
 			HealthyTargets: healthySSHTargetNames(targets),
 		}
 		printSSHError(stdout, stderr, e)
-		return "", "", ExitClusterUnavailable
+		return "", "", api.SSHTarget{}, ExitClusterUnavailable
 	}
 	if strings.TrimSpace(target.HostKey) == "" {
 		lastSeen := target.LastSeenAt
@@ -271,20 +324,24 @@ func sshUsePath(ctx context.Context, opts *Options, targetName, user string, for
 			HealthyTargets: healthySSHTargetNames(targets),
 		}
 		printSSHError(stdout, stderr, e)
-		return "", "", ExitClusterUnavailable
+		return "", "", api.SSHTarget{}, ExitClusterUnavailable
+	}
+	if target.Status != api.StatusHealthy {
+		fmt.Fprintf(stderr, "sagax: warning: SSH target %q is %s (last seen %s); continuing because --allow-stale was given\n",
+			target.Name, target.Status, age(target.LastSeenAt))
 	}
 	dir, err := sshSessionDir(target.Name, stdout)
 	if err != nil {
 		printLocalError(stderr, err)
-		return "", "", ExitGeneral
+		return "", "", api.SSHTarget{}, ExitGeneral
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		printLocalError(stderr, fmt.Errorf("create SSH session directory: %w", err))
-		return "", "", ExitGeneral
+		return "", "", api.SSHTarget{}, ExitGeneral
 	}
 	if err := os.Chmod(dir, 0o700); err != nil {
 		printLocalError(stderr, fmt.Errorf("chmod SSH session directory: %w", err))
-		return "", "", ExitGeneral
+		return "", "", api.SSHTarget{}, ExitGeneral
 	}
 	keyPath := filepath.Join(dir, "id_ed25519")
 	certPath := keyPath + "-cert.pub"
@@ -298,11 +355,11 @@ func sshUsePath(ctx context.Context, opts *Options, targetName, user string, for
 		socketPath, err = sshMuxSocketPath(opts.BrokerURL, target, user, idHash, stdout)
 		if err != nil {
 			printLocalError(stderr, err)
-			return "", "", ExitGeneral
+			return "", "", api.SSHTarget{}, ExitGeneral
 		}
 		if err := prepareSSHMuxDir(socketPath); err != nil {
 			printLocalError(stderr, err)
-			return "", "", ExitGeneral
+			return "", "", api.SSHTarget{}, ExitGeneral
 		}
 	}
 	if !force && sshCacheValid(metaPath, certPath, knownHostsPath, target, user, idHash) {
@@ -311,35 +368,48 @@ func sshUsePath(ctx context.Context, opts *Options, targetName, user string, for
 			// settings are chosen per invocation.
 			if err := writeSSHConfigFile(configPath, keyPath, certPath, knownHostsPath, target, user, mux, socketPath); err != nil {
 				printLocalError(stderr, err)
-				return "", "", ExitGeneral
+				return "", "", api.SSHTarget{}, ExitGeneral
 			}
-			return configPath, socketPath, ExitSuccess
+			return configPath, socketPath, target, ExitSuccess
 		}
 	}
 	publicLine, err := ensureSSHKey(keyPath)
 	if err != nil {
 		printLocalError(stderr, err)
-		return "", "", ExitGeneral
+		return "", "", api.SSHTarget{}, ExitGeneral
 	}
 	resp, err := c.SignSSH(ctx, api.SSHSignRequest{
 		Target:     target.Name,
 		PublicKey:  publicLine,
 		Principals: []string{user},
+		AllowStale: allowStale,
 	})
 	if err != nil {
 		printAPIError(stdout, stderr, err)
-		return "", "", exitCodeFor(err)
+		if allowStale {
+			printAllowStaleHint(stderr, err)
+		}
+		return "", "", api.SSHTarget{}, exitCodeFor(err)
 	}
 	if err := writeSSHSessionFiles(configPath, knownHostsPath, metaPath, certPath, target, user, idHash, mux, socketPath, resp); err != nil {
 		printLocalError(stderr, err)
-		return "", "", ExitGeneral
+		return "", "", api.SSHTarget{}, ExitGeneral
 	}
 	if force && mux.Enabled {
 		if sshBin, lookErr := exec.LookPath("ssh"); lookErr == nil {
 			stopMuxMaster(sshBin, configPath, target.Name)
 		}
 	}
-	return configPath, socketPath, ExitSuccess
+	return configPath, socketPath, target, ExitSuccess
+}
+
+// printAllowStaleHint explains the one failure --allow-stale can add: a broker
+// that predates the allow_stale request field rejects it as unknown input.
+func printAllowStaleHint(w io.Writer, err error) {
+	var ae *brokerclient.APIError
+	if errors.As(err, &ae) && ae.Code == api.ErrorInvalidRequest && strings.Contains(ae.Message, "allow_stale") {
+		fmt.Fprintln(w, "sagax: this broker is older than the CLI and does not support --allow-stale; upgrade sagaxd")
+	}
 }
 
 func writeSSHSessionFiles(configPath, knownHostsPath, metaPath, certPath string, target api.SSHTarget, user, idHash string, mux sshMuxSettings, socketPath string, resp *api.SSHSignResponse) error {

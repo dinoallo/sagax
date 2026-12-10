@@ -59,7 +59,9 @@ The local `sagax` CLI discovers healthy clusters and materializes a
   port, and login users; the broker signs short-lived OpenSSH user
   certificates, and the CLI keeps a per-session key pair under
   `/tmp/sagax-<session>-ssh-<target>/`. `~/.ssh/config` and
-  `~/.ssh/known_hosts` are never touched.
+  `~/.ssh/known_hosts` are never touched. `sagax ssh <target> --check` probes
+  whether PID 1 answers plus load, memory, and disk, so a node whose OS is
+  degraded is distinguishable from one that merely reports `Ready`.
 - **Cluster rebuild handling**: a new `cluster_uid` under the same
   `cluster_name` replaces the old record and credentials.
 - **Actionable errors**: stale/offline and not-found responses include the
@@ -134,6 +136,7 @@ identity works for node access:
 ```bash
 sagax ssh ls --json                              # list node SSH targets
 sagax ssh a/node-1 --user root -- hostname       # one command
+sagax ssh a/node-1 --user root --check           # probe node health
 export SAGAX_SSH_CONFIG="$(sagax ssh use a/node-1 --user root)"
 ssh -F "$SAGAX_SSH_CONFIG" a/node-1               # several commands
 ```

@@ -50,7 +50,9 @@ token）；本地 `sagax` CLI 自动发现健康集群，并把凭据写入当�
 - **节点 SSH 访问**：DaemonSet Agent 上报每个节点的 SSH host key、端口和登录
   用户；Broker 签发短期 OpenSSH 用户证书，CLI 在
   `/tmp/sagax-<session>-ssh-<target>/` 下保存 session 级密钥，不碰
-  `~/.ssh/config` 和 `~/.ssh/known_hosts`。
+  `~/.ssh/config` 和 `~/.ssh/known_hosts`。`sagax ssh <target> --check` 探测
+  PID 1 是否响应以及负载、内存和磁盘状况，因此可以把“OS 已经异常的节点”和
+  “只是显示 `Ready` 的节点”区分开。
 - **集群重建处理**：同一 `cluster_name` 下出现新的 `cluster_uid` 时，旧记录和
   凭据会被替换。
 - **可执行的错误信息**：`stale`/`offline` 和未找到的响应都附带当前的
@@ -119,6 +121,7 @@ kubectl get pods -A
 ```bash
 sagax ssh ls --json                              # 列出节点 SSH 目标
 sagax ssh a/node-1 --user root -- hostname       # 执行单条命令
+sagax ssh a/node-1 --user root --check           # 探测节点健康
 export SAGAX_SSH_CONFIG="$(sagax ssh use a/node-1 --user root)"
 ssh -F "$SAGAX_SSH_CONFIG" a/node-1               # 执行多条命令
 ```

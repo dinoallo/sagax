@@ -560,6 +560,7 @@ set `ssh.tolerations` in a values file.
 ```bash
 sagax ssh ls --json
 sagax ssh a/node-1 --user root -- hostname
+sagax ssh a/node-1 --user root --check   # read-only node health probe
 export SAGAX_SSH_CONFIG="$(sagax ssh use a/node-1 --user root)"
 ssh -F "$SAGAX_SSH_CONFIG" a/node-1
 ```
@@ -574,7 +575,11 @@ The CLI writes `/tmp/sagax-<session>-ssh-<target>/` with a per-session
 ed25519 key, the signed `-cert.pub`, a `known_hosts` entry pinned to the
 reported host key, and an `ssh_config` that disables password authentication.
 `sagax ssh` exits with code `3` when the target is stale/offline or has no
-host key, and with code `5` when the broker policy denies the request.
+host key, and with code `5` when the broker policy denies the request. For node
+recovery, `--allow-stale` opts out of the stale/offline gate, and
+`sagax ssh <target> --check` runs a read-only health probe that exits `6` when
+the node is unreachable or a check is critical (see the user guide's
+[Node health check](user-guide.md#node-health-check)).
 
 ### SSH API
 
@@ -586,6 +591,11 @@ host key, and with code `5` when the broker policy denies the request.
   expiry. Only ed25519 public keys are accepted; the server never receives a
   private key. Principals are intersected with the target's `users` list and
   the policy, so a client cannot request arbitrary users.
+  A `stale` or `offline` target is refused with `409 ssh_target_unavailable`
+  unless the request carries `allow_stale: true` (node recovery). The broker
+  then logs the issuance with `allow_stale=true`; the policy and the host key
+  requirement are unchanged. A target is dropped twice `--offline-after` after
+  its last heartbeat (10 minutes with defaults).
 
 ## Agent credential modes
 

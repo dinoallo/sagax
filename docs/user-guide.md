@@ -121,6 +121,9 @@ sagax ssh ls --json
 # Run one command on a node.
 sagax ssh a/node-1 --user root -- hostname
 
+# Probe a node's OS-level health without changing anything on it.
+sagax ssh a/node-1 --user root --check
+
 # Keep the same isolated SSH config for several commands in one shell.
 export SAGAX_SSH_CONFIG="$(sagax ssh use a/node-1 --user root)"
 ssh -F "$SAGAX_SSH_CONFIG" a/node-1
@@ -148,17 +151,71 @@ leave it off for one-off commands, sensitive targets, and long-lived sessions.
 
 `sagax ssh ls` returns the same `healthy` / `stale` / `offline` states as
 cluster discovery. `sagax ssh` exits with code `3` when the target is
-unavailable or has no host key, and with code `5` when the broker's SSH policy
-denies the requested target or principal; in that case ask an operator for
-access instead of retrying. The target must offer the requested login user
-(for example `root`), and the broker policy must allow your certificate
-subject for that target and principal.
+unavailable or has no host key (`--allow-stale` overrides this for `stale` and
+`offline`; see below), and with code `5` when the broker's SSH policy denies
+the requested target or principal; in that case ask an operator for access
+instead of retrying. The target must offer the requested login user (for
+example `root`), and the broker policy must allow your certificate subject for
+that target and principal.
 
 The SSH config pins the host key reported by the node agent
 (`StrictHostKeyChecking yes`, `UserKnownHostsFile` inside the session
 directory), uses `IdentitiesOnly yes`, and disables password and keyboard-
 interactive authentication. The private key and certificate are mode `0600`
 and never leave the machine.
+
+### Node health check
+
+`kubectl get nodes` reporting `Ready` does not prove that a node's operating
+system is healthy. Pods can stay `Running` while PID 1 is frozen, a coredump
+or storage stall drives the load up, or the root filesystem fills, and
+`kubectl debug node/<node>` is not a way out: creating the debug sandbox can
+need PID 1 and hang. When you suspect a node-level problem, or before you rely
+on a node for recovery, run the read-only probe over SSH:
+
+```bash
+sagax ssh a/node-1 --user root --check
+sagax ssh a/node-1 --user root --check --json   # the default when stdout is not a TTY
+```
+
+The probe asks PID 1 for its state under a timeout and reads load, memory,
+root filesystem usage, and process counts. It uploads nothing and changes
+nothing on the node.
+
+| Check | `critical` | `warning` |
+|-------|------------|-----------|
+| `systemd` | PID 1 does not answer `systemctl is-system-running` within 10s, or reports `maintenance` or `offline` | `degraded`, or a transient state such as `starting` |
+| `memory` | less than 100 MiB available | less than 5% available |
+| `disk` | root filesystem 95% full or more | 85% full or more |
+| `load` | never | load average above the CPU count |
+
+A check the node cannot answer is `unknown` and does not change the verdict.
+
+| Exit | Verdict | Meaning |
+|------|---------|---------|
+| `0` | `ok`, `degraded` | The node is reachable. `degraded` means at least one warning; read `checks`. |
+| `6` | `critical`, `unreachable` | The session could not be opened, the probe did not finish, or a check is critical. This is a health verdict, not a circuit-break: read `checks` and `error`. |
+
+`--check-timeout` (default `60s`) bounds the whole probe. A node whose PID 1
+is frozen can still accept a login, but PAM may hold the session for tens of
+seconds first, so the default is well above a normal login time.
+
+### Reaching a stale target
+
+`sagax ssh` refuses a target whose heartbeat is `stale` or `offline`, because
+the node may have been destroyed. During node recovery the opposite can be
+true: the node's agent is down while `sshd` still answers. Add `--allow-stale`
+to `ssh use`, `ssh <target>`, or `--check` to try anyway:
+
+```bash
+sagax ssh a/node-1 --user root --allow-stale -- systemctl status kubelet
+```
+
+The broker then signs for the stale target and logs `allow_stale=true`. The
+host key pin and the SSH policy still apply, and a target without a host key
+is still refused. The broker forgets a target twice the offline threshold
+(`--offline-after`, so 10 minutes by default) after its last heartbeat;
+`--allow-stale` cannot reach a target that is no longer registered.
 
 ## CLI contract
 
@@ -175,8 +232,9 @@ Standard output is machine-readable. Human diagnostics go to stderr.
 | `sagax use <cluster> [--print-path]` | Validates `healthy`, writes `/tmp/sagax-<session>-<cluster>/kubeconfig` (`0600`), prints the path |
 | `sagax exec <cluster> -- <cmd...>` | Health check, temporary kubeconfig, `KUBECONFIG` injection, child exit-code passthrough |
 | `sagax ssh ls [--json]` | `GET /v1/ssh/targets`; non-TTY defaults to compact JSON |
-| `sagax ssh use <target> [--user USER] [--mux]` | Health check, session key + short-lived certificate, writes `/tmp/sagax-<session>-ssh-<target>/config`, prints the path |
-| `sagax ssh <target> [--user USER] [--mux] [-- <cmd...>]` | Same as `ssh use`, then runs `ssh -F <config> <target>`; child exit-code passthrough |
+| `sagax ssh use <target> [--user USER] [--allow-stale] [--mux]` | Health check, session key + short-lived certificate, writes `/tmp/sagax-<session>-ssh-<target>/config`, prints the path |
+| `sagax ssh <target> [--user USER] [--allow-stale] [--mux] [-- <cmd...>]` | Same as `ssh use`, then runs `ssh -F <config> <target>`; child exit-code passthrough |
+| `sagax ssh <target> --check [--json] [--check-timeout DUR]` | Read-only node health probe over SSH; non-TTY defaults to compact JSON; exits `6` when the node is unreachable or a check is critical |
 | `sagax skill install [--scope user\|project]` | Writes embedded `SKILL.md` |
 | `sagax skill print` | Prints embedded `SKILL.md` |
 | `sagax instructions [--scope user\|project] [--write]` | Prints or writes the embedded `AGENTS.md` contract |
@@ -277,9 +335,11 @@ launched by the same tool.
 | `3` | Credentials not reported yet (`credentials_unavailable`, HTTP 409) | The cluster is healthy; the agent re-sends the kubeconfig within its resend interval, so retry later or restart that cluster's agent |
 | `4` | Not authenticated (no identity, expired certificate, or HTTP 401) | Ask the operator for an enrollment token and run `sagax login`; do not retry |
 | `5` | SSH forbidden (authenticated, but the broker policy denied the target or principal) | Ask an operator to grant access in the SSH policy; do not retry |
+| `6` | `sagax ssh <target> --check` found the node unreachable or a check critical | Health verdict, not a circuit-break; read `checks` in the JSON output |
 
-`sagax exec` and `sagax ssh` pass the child's exit code through unchanged. A
-missing or expired client identity is reported on stderr together with a
+`sagax exec` and `sagax ssh` pass the child's exit code through unchanged.
+`sagax ssh <target> --check` runs no child command, so its `6` is sagax's own.
+A missing or expired client identity is reported on stderr together with a
 ready-to-run `sagax login` command.
 
 ## Codex skill and rules
@@ -287,8 +347,9 @@ ready-to-run `sagax login` command.
 The CLI embeds a skill and an `AGENTS.md` contract that teach Codex the
 workflow above: discover first, only use `healthy` clusters and SSH targets,
 stop on exit code `3` (unavailable), `4` (no client identity: ask for an
-enrollment token, never retry), and `5` (SSH policy denial), and never touch
-`~/.kube/config`, `~/.ssh/config`, or `~/.ssh/known_hosts`.
+enrollment token, never retry), and `5` (SSH policy denial), probe node health
+with `sagax ssh <target> --check` when the node OS is in question, and never
+touch `~/.kube/config`, `~/.ssh/config`, or `~/.ssh/known_hosts`.
 
 ```bash
 sagax skill print                           # show the embedded SKILL.md

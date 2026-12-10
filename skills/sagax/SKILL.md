@@ -1,6 +1,6 @@
 ---
 name: sagax
-description: Discover healthy Kubernetes clusters and SSH targets through the sagax credential broker, run kubectl with session-isolated KUBECONFIG files, and SSH with short-lived user certificates. Use for Kubernetes deployment, verification, debugging, or node SSH tasks when sagax is available.
+description: Discover healthy Kubernetes clusters and SSH targets through the sagax credential broker, run kubectl with session-isolated KUBECONFIG files, SSH with short-lived user certificates, and check node health over SSH. Use for Kubernetes deployment, verification, debugging, node SSH, or node-health checks when sagax is available.
 ---
 
 # Sagax Kubernetes and SSH Environment Skill
@@ -46,6 +46,12 @@ sagax ssh ls --json
 # Run one command on a node with a short-lived certificate.
 sagax ssh <target> --user root -- hostname
 
+# Probe a node's OS-level health. Read-only; exit 6 means unreachable or critical.
+sagax ssh <target> --user root --check
+
+# Reach a stale or offline target while recovering that node (user-approved).
+sagax ssh <target> --user root --allow-stale -- <command>
+
 # Reuse one authenticated connection for several short commands (opt-in).
 sagax ssh <target> --user root --mux -- <command>
 
@@ -88,7 +94,22 @@ identity when the broker is unreachable.
    has no kubeconfig for it yet (for example after a broker restart without
    persistence); the agent re-sends it within its resend interval, so tell the
    user to retry in a few minutes or restart that cluster's agent.
-4. **Isolate every session.** Use `sagax exec` for one-off commands. For
+   Exception, node recovery only: when the user is diagnosing or fixing that
+   node and its own agent is down, rerun the `sagax ssh` command once with
+   `--allow-stale`. Never add it on your own initiative just to make a command
+   succeed. `ssh_host_key_unavailable` has no override.
+4. **Check node health when the node OS is in question.** `kubectl get nodes`
+   reporting `Ready` does not prove the node's OS is healthy. If pods are
+   `Running` but exec or `kubectl debug node/<node>` hangs, or the user
+   reports systemd, coredump, or storage trouble, run
+   `sagax ssh <target> --user root --check` and read `verdict` and `checks`.
+   Exit `0` means reachable with no critical finding (read `verdict` for
+   warnings); exit `6` means unreachable or critical and is not a
+   circuit-break. Do not treat `kubectl debug node/<node>` as a recovery
+   channel for such a node; use `sagax ssh <target> -- <command>` instead.
+   The check is read-only. Any command that changes node state (restarting a
+   unit, rebooting, sysrq) needs the user's explicit approval first.
+5. **Isolate every session.** Use `sagax exec` for one-off commands. For
    several commands, export `KUBECONFIG` from `sagax use --print-path` in that
    shell only. Use `sagax ssh <target>` for one-off SSH commands, or export
    `SAGAX_SSH_CONFIG` from `sagax ssh use <target> --user root` and run
@@ -97,7 +118,7 @@ identity when the broker is unreachable.
    up to 5 minutes, during which certificate expiry does not apply. Never edit
    `~/.kube/config`, `~/.ssh/config`, or `~/.ssh/known_hosts`, and never copy
    credentials into the repository or a worktree.
-5. **Clean up only what you created.** Do not delete broker state or agent
+6. **Clean up only what you created.** Do not delete broker state or agent
    deployments unless the task explicitly asks for it.
 
 ## Exit codes
@@ -110,11 +131,13 @@ identity when the broker is unreachable.
 | 3 | Target cluster unavailable (`stale` / `offline`, HTTP 409) | Circuit-break. Do not retry. Report `last_seen_at` and `healthy_clusters`. |
 | 4 | Not authenticated (no client identity, expired certificate, or HTTP 401) | Ask the user for an enrollment token and run `sagax login`. Do not retry. |
 | 5 | SSH forbidden (authenticated, but the broker policy denied this target or principal) | Ask an operator to grant the subject access in the SSH policy. Do not retry. |
+| 6 | `sagax ssh <target> --check` found the node unreachable or a check critical | Health verdict, not a circuit-break. Read `checks` and `error` in the JSON. |
 | 3 | Credentials not reported yet (`credentials_unavailable`, HTTP 409) | The cluster is healthy; the agent re-sends the kubeconfig within its resend interval. Retry later or restart the agent. |
 
 `sagax exec` passes through the child process exit code. A child that returns
 `3` is not necessarily a sagax circuit-break; inspect stderr for the `sagax:`
-prefix.
+prefix. `sagax ssh <target> --check` runs no child command, so its `6` is
+sagax's own.
 
 ## Status and errors
 
@@ -172,6 +195,28 @@ An unavailable SSH target returns `ssh_target_unavailable` (or
 `ssh_host_key_unavailable`) with `healthy_targets`. An authenticated user who
 is not allowed by policy gets `ssh_forbidden` and exit code `5`; do not retry,
 ask an operator to grant access.
+
+A node check (`sagax ssh <target> --check`, abbreviated) returns a verdict and
+one entry per check:
+
+```json
+{
+  "target": "cluster-a/node-1",
+  "target_status": "healthy",
+  "verdict": "critical",
+  "reachable": true,
+  "checks": [
+    {"name": "ssh", "status": "ok", "value": "connected in 31s"},
+    {"name": "systemd", "status": "critical", "detail": "PID 1 did not answer systemctl is-system-running within 10s"},
+    {"name": "load", "status": "warning", "value": "184.20"}
+  ],
+  "facts": {"pid1_state": "S", "load1": 184.2, "cpus": 8}
+}
+```
+
+`verdict` is `ok`, `degraded` (at least one warning), `critical`, or
+`unreachable`. The exit code is `0` for the first two and `6` for the last two.
+It is a health verdict, not a circuit-break: read `checks` before acting.
 
 ## Safety rules
 

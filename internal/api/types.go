@@ -96,6 +96,11 @@ type SSHSignRequest struct {
 	Target     string   `json:"target"`
 	PublicKey  string   `json:"public_key"`
 	Principals []string `json:"principals,omitempty"`
+	// AllowStale asks for a certificate even when the target's heartbeat is
+	// stale or offline. It exists for node recovery, where the node's agent
+	// may be down while sshd still answers. The host key and the SSH policy
+	// are still required.
+	AllowStale bool `json:"allow_stale,omitempty"`
 }
 
 // SSHSignResponse is the result of a successful SSH certificate signing.

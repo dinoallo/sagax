@@ -18,12 +18,24 @@
      or network-isolated, include `last_seen_at`, and list the available
      `healthy_clusters`. The same applies to `sagax ssh` with
      `ssh_target_unavailable` or `ssh_host_key_unavailable`; list the
-     available `healthy_targets`.
+     available `healthy_targets`. Exception, node recovery only: when the user
+     is diagnosing or fixing that node and its own agent is down, rerun the
+     `sagax ssh` command once with `--allow-stale`. `ssh_host_key_unavailable`
+     has no override.
    - If a `sagax ssh` command exits with code `5` (`ssh_forbidden`), the user
      is authenticated but the broker policy denied the target or principal.
      Ask an operator to grant access; do not retry and do not switch to another
      user unless the task allows it.
-4. **Use session-level isolation.**
+4. **Check node health over SSH when the node OS is in question.** `kubectl
+   get nodes` reporting `Ready` does not prove the node's OS is healthy. If
+   pods are `Running` but exec or `kubectl debug node/<node>` hangs, run
+   `sagax ssh <target> --user root --check`. Exit `0` means reachable with no
+   critical finding (inspect `verdict`); exit `6` means unreachable or a
+   critical finding (inspect `checks`). Never treat
+   `kubectl debug node/<node>` as a recovery channel for such a node; use
+   `sagax ssh <target> --user root -- <command>` instead. The check is
+   read-only; any command that changes node state needs the user's approval.
+5. **Use session-level isolation.**
    - For one-off commands prefer `sagax exec <cluster> -- kubectl ...`.
    - For several commands in one terminal, run
      `export KUBECONFIG="$(sagax use <cluster> --print-path)"`. This only
@@ -36,16 +48,16 @@
      `export SAGAX_SSH_CONFIG="$(sagax ssh use <target> --user root)"` and
      `ssh -F "$SAGAX_SSH_CONFIG" <target>`. Never edit `~/.ssh/config` or
      `~/.ssh/known_hosts`.
-5. **Keep credentials out of artifacts.** Never print a kubeconfig, an SSH
+6. **Keep credentials out of artifacts.** Never print a kubeconfig, an SSH
    private key, or an SSH certificate, never commit one, and never copy one
    into a repository or worktree. Sagax writes session files under
    `/tmp/sagax-<session>-<cluster>/kubeconfig` and
    `/tmp/sagax-<session>-ssh-<target>/` with mode `0600`.
-6. **Stop on exit code 4.** A `sagax` command that exits `4` means this
+7. **Stop on exit code 4.** A `sagax` command that exits `4` means this
    machine has no usable client identity. Ask the user for a one-time
    enrollment token and run `SAGAX_ENROLL_TOKEN=<token> sagax login
    <broker-url>`. Do not retry the command, do not guess credentials, and
    never print or log the token.
-7. **Stop on exit code 5.** A `sagax ssh` command that exits `5` means the
+8. **Stop on exit code 5.** A `sagax ssh` command that exits `5` means the
    broker's SSH policy denied the target or principal. Ask an operator to
    grant the subject access; do not retry and do not guess another user.

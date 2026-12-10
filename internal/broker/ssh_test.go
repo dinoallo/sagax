@@ -148,12 +148,14 @@ func TestServerSSHIntegration(t *testing.T) {
 	}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// offlineAfter is generous so the allow_stale requests below never race
+	// the 2*offlineAfter prune; only staleAfter drives the assertions.
 	srv, err := New(Config{
 		CAFile:        bundle.CAFile,
 		CertFile:      bundle.BrokerCertFile,
 		KeyFile:       bundle.BrokerKeyFile,
 		StaleAfter:    50 * time.Millisecond,
-		OfflineAfter:  150 * time.Millisecond,
+		OfflineAfter:  2 * time.Second,
 		SweepInterval: 20 * time.Millisecond,
 		Logger:        log.New(io.Discard, "", 0),
 		SSH: SSHConfig{
@@ -297,5 +299,31 @@ func TestServerSSHIntegration(t *testing.T) {
 	_, err = enrolledClient.SignSSH(ctx, api.SSHSignRequest{Target: "a/node-1", PublicKey: publicLine, Principals: []string{"root"}})
 	if !errors.As(err, &ae) || ae.StatusCode != 409 || ae.Code != api.ErrorSSHTargetUnavailable {
 		t.Fatalf("unexpected stale error: %v", err)
+	}
+
+	// allow_stale opts out of the heartbeat circuit-breaker and reports the
+	// status that was in effect.
+	staleResp, err := enrolledClient.SignSSH(ctx, api.SSHSignRequest{
+		Target: "a/node-1", PublicKey: publicLine, Principals: []string{"root"}, AllowStale: true,
+	})
+	if err != nil {
+		t.Fatalf("sign with allow_stale: %v", err)
+	}
+	if staleResp.Target.Status != api.StatusStale {
+		t.Fatalf("allow_stale response status %q, want %q", staleResp.Target.Status, api.StatusStale)
+	}
+	// It does not opt out of the SSH policy.
+	_, err = staticClient.SignSSH(ctx, api.SSHSignRequest{
+		Target: "a/node-1", PublicKey: publicLine, Principals: []string{"root"}, AllowStale: true,
+	})
+	if !errors.As(err, &ae) || ae.StatusCode != 403 || ae.Code != api.ErrorSSHForbidden {
+		t.Fatalf("allow_stale bypassed the policy: %v", err)
+	}
+	// Nor out of the host key requirement.
+	_, err = enrolledClient.SignSSH(ctx, api.SSHSignRequest{
+		Target: "a/node-2", PublicKey: publicLine, Principals: []string{"root"}, AllowStale: true,
+	})
+	if !errors.As(err, &ae) || ae.StatusCode != 409 || ae.Code != api.ErrorSSHHostKeyUnavailable {
+		t.Fatalf("allow_stale bypassed the host key requirement: %v", err)
 	}
 }

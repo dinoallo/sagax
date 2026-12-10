@@ -29,6 +29,13 @@ type sshBroker struct {
 
 func startSSHBroker(t *testing.T) *sshBroker {
 	t.Helper()
+	return startSSHBrokerWith(t, time.Second, 2*time.Second)
+}
+
+// startSSHBrokerWith lets a test choose how long a target stays stale before
+// it goes offline, and how long the broker keeps it at all.
+func startSSHBrokerWith(t *testing.T, staleAfter, offlineAfter time.Duration) *sshBroker {
+	t.Helper()
 	dir := t.TempDir()
 	bundle, err := testutil.Generate(dir)
 	if err != nil {
@@ -50,8 +57,8 @@ func startSSHBroker(t *testing.T) *sshBroker {
 		CAFile:        bundle.CAFile,
 		CertFile:      bundle.BrokerCertFile,
 		KeyFile:       bundle.BrokerKeyFile,
-		StaleAfter:    time.Second,
-		OfflineAfter:  2 * time.Second,
+		StaleAfter:    staleAfter,
+		OfflineAfter:  offlineAfter,
 		SweepInterval: 100 * time.Millisecond,
 		Logger:        log.New(io.Discard, "", 0),
 		SSH: broker.SSHConfig{
@@ -376,5 +383,172 @@ func TestSSHMuxSocketPath(t *testing.T) {
 	}
 	if p, _ := sshMuxSocketPath("https://other.example", target, "root", "id1", &stdout); p == first {
 		t.Fatal("different broker reused the control path")
+	}
+}
+
+// prependFakeSSH puts a fake `ssh` first on PATH and keeps the real tools, so
+// the fake can use grep and cat.
+func prependFakeSSH(t *testing.T, body string) string {
+	t.Helper()
+	return writeFakeSSH(t, body) + string(os.PathListSeparator) + os.Getenv("PATH")
+}
+
+// sshCheckHealthyProbe is a fake `ssh` that behaves like a healthy node: it
+// verifies the probe arrived on stdin and answers with a complete fact list.
+const sshCheckHealthyProbe = `grep -q 'sagax-check begin' || { echo 'probe missing on stdin' >&2; exit 9; }
+cat >/dev/null
+cat <<'OUT'
+Welcome to node-1
+sagax-check begin
+pid1_state=S
+uptime_s=90061
+load1=0.52
+procs_running=2
+procs_total=412
+cpus=8
+mem_total_kb=16000000
+mem_avail_kb=9600000
+disk_root_pct=23
+d_state=0
+zombies=0
+systemd_rc=0
+systemd=running
+probe_s=0
+sagax-check end
+OUT
+exit 0
+`
+
+func TestSSHCheckAgainstBroker(t *testing.T) {
+	b := startSSHBroker(t)
+	b.heartbeat(t)
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("SAGAX_SESSION_ID", "ssh-check-test")
+
+	run := func(fakeSSH string, extra ...string) (int, sshCheckReport, string) {
+		t.Setenv("PATH", prependFakeSSH(t, fakeSSH))
+		var stdout, stderr bytes.Buffer
+		args := append(b.args(b.bundle.EnrolledCertFile, b.bundle.EnrolledKeyFile), "ssh", "a/node-1", "--user", "root")
+		args = append(args, extra...)
+		code := Run(context.Background(), args, &stdout, &stderr)
+		var report sshCheckReport
+		if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+			t.Fatalf("check did not print JSON: %v\n%s", err, stdout.String())
+		}
+		return code, report, stderr.String()
+	}
+
+	code, report, _ := run(sshCheckHealthyProbe, "--check")
+	if code != ExitSuccess {
+		t.Fatalf("healthy check exit %d, want %d: %+v", code, ExitSuccess, report)
+	}
+	if report.Verdict != sshVerdictOK || !report.Reachable || report.TargetStatus != api.StatusHealthy {
+		t.Fatalf("unexpected report: %+v", report)
+	}
+	if report.Target != "a/node-1" || report.Host != "192.0.2.10" || report.Port != 22 || report.User != "root" {
+		t.Fatalf("unexpected target details: %+v", report)
+	}
+	if report.Facts.Systemd != "running" || report.Facts.CPUs == nil || *report.Facts.CPUs != 8 {
+		t.Fatalf("unexpected facts: %+v", report.Facts)
+	}
+	if len(report.Checks) != 5 {
+		t.Fatalf("want ssh, systemd, load, memory, and disk checks: %+v", report.Checks)
+	}
+
+	// PID 1 does not answer and the node is overloaded.
+	frozen := strings.Replace(sshCheckHealthyProbe, "systemd_rc=0\nsystemd=running", "systemd_rc=137\nsystemd=", 1)
+	frozen = strings.Replace(frozen, "load1=0.52", "load1=184.20", 1)
+	code, report, _ = run(frozen, "--check")
+	if code != ExitSSHCheckFailed {
+		t.Fatalf("frozen check exit %d, want %d: %+v", code, ExitSSHCheckFailed, report)
+	}
+	if report.Verdict != sshVerdictCritical || !report.Reachable || report.Facts.Systemd != "unresponsive" {
+		t.Fatalf("unexpected report: %+v", report)
+	}
+	var systemd *sshCheck
+	for i := range report.Checks {
+		if report.Checks[i].Name == "systemd" {
+			systemd = &report.Checks[i]
+		}
+	}
+	if systemd == nil || systemd.Status != sshCheckCritical || !strings.Contains(systemd.Detail, "PID 1 did not answer") {
+		t.Fatalf("unresponsive PID 1 must fail the systemd check: %+v", report.Checks)
+	}
+
+	code, report, _ = run(`echo "ssh: connect to host 192.0.2.10 port 22: Connection timed out" >&2; exit 255`, "--check")
+	if code != ExitSSHCheckFailed || report.Verdict != sshVerdictUnreachable || report.Reachable {
+		t.Fatalf("unreachable node: exit %d, report %+v", code, report)
+	}
+	if !strings.Contains(report.Error, "Connection timed out") {
+		t.Fatalf("error %q lost the ssh message", report.Error)
+	}
+
+	started := time.Now()
+	code, report, _ = run("sleep 30", "--check", "--check-timeout=1s")
+	if code != ExitSSHCheckFailed || report.Verdict != sshVerdictUnreachable {
+		t.Fatalf("hung node: exit %d, report %+v", code, report)
+	}
+	if !strings.Contains(report.Error, "no response within 1s") || time.Since(started) > 10*time.Second {
+		t.Fatalf("the check must stop at its deadline: %q after %s", report.Error, time.Since(started))
+	}
+}
+
+func TestSSHAllowStaleAgainstBroker(t *testing.T) {
+	b := startSSHBrokerWith(t, time.Second, 30*time.Second)
+	b.heartbeat(t)
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("SAGAX_SESSION_ID", "ssh-allow-stale-test")
+	ctx := context.Background()
+	identity := b.args(b.bundle.EnrolledCertFile, b.bundle.EnrolledKeyFile)
+
+	// Wait until the single heartbeat is older than the stale threshold.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var stdout, stderr bytes.Buffer
+		args := append(identity, "ssh", "ls", "--json")
+		if code := Run(ctx, args, &stdout, &stderr); code == ExitSuccess {
+			var targets []api.SSHTarget
+			if json.Unmarshal(stdout.Bytes(), &targets) == nil && len(targets) == 1 && targets[0].Status == api.StatusStale {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("target never became stale: %s", stderr.String())
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	// Without the flag the circuit-breaker still stops a stale target.
+	var stdout, stderr bytes.Buffer
+	args := append(identity, "ssh", "use", "a/node-1", "--user", "root", "--force")
+	if code := Run(ctx, args, &stdout, &stderr); code != ExitClusterUnavailable {
+		t.Fatalf("stale target exit %d, want %d: %s", code, ExitClusterUnavailable, stderr.String())
+	}
+
+	// --force makes the CLI re-sign, so the broker has to accept allow_stale.
+	stdout.Reset()
+	stderr.Reset()
+	args = append(identity, "ssh", "use", "a/node-1", "--user", "root", "--force", "--allow-stale")
+	if code := Run(ctx, args, &stdout, &stderr); code != ExitSuccess {
+		t.Fatalf("stale target with --allow-stale exit %d: %s", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "is stale") || !strings.Contains(stderr.String(), "--allow-stale") {
+		t.Fatalf("the stale warning is missing: %s", stderr.String())
+	}
+
+	// --check reaches the stale target the same way.
+	t.Setenv("PATH", prependFakeSSH(t, sshCheckHealthyProbe))
+	stdout.Reset()
+	stderr.Reset()
+	args = append(identity, "ssh", "a/node-1", "--user", "root", "--check", "--allow-stale")
+	if code := Run(ctx, args, &stdout, &stderr); code != ExitSuccess {
+		t.Fatalf("check on stale target exit %d: %s", code, stderr.String())
+	}
+	var report sshCheckReport
+	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+		t.Fatalf("check did not print JSON: %v", err)
+	}
+	if report.TargetStatus != api.StatusStale || !report.AllowStale || report.Verdict != sshVerdictOK {
+		t.Fatalf("unexpected report: %+v", report)
 	}
 }

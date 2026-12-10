@@ -40,6 +40,10 @@ const (
 	// policy denied the target or principal. Ask an operator for access
 	// instead of retrying.
 	ExitSSHForbidden = 5
+	// ExitSSHCheckFailed means `sagax ssh <target> --check` ran and the node
+	// is unreachable or a node-level check is critical. It is a health
+	// verdict, not a circuit-break: read the JSON `checks` for the cause.
+	ExitSSHCheckFailed = 6
 )
 
 // Options are the global connection options, configurable by flag or env.
@@ -530,10 +534,11 @@ Commands:
   use <cluster> [--print-path]    Write a session-scoped kubeconfig
   exec <cluster> -- <cmd...>      Run a command with KUBECONFIG injected
   ssh ls [--json]                 List SSH targets and live status
-  ssh use <target> [--user USER] [--mux]
+  ssh use <target> [--user USER] [--allow-stale] [--mux]
                                   Write a session-scoped SSH config
-  ssh <target> [--user USER] [--mux] [-- <cmd...>]
+  ssh <target> [--user USER] [--allow-stale] [--mux] [-- <cmd...>]
                                   SSH into a target with a short-lived certificate
+  ssh <target> --check [--json]   Probe node health over SSH (exit 6 when unhealthy)
   skill install [--scope user|project]
                                   Install the embedded SKILL.md
   skill print                     Print the embedded SKILL.md

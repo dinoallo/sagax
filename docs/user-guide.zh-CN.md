@@ -107,6 +107,9 @@ sagax ssh ls --json
 # 在节点上执行一条命令。
 sagax ssh a/node-1 --user root -- hostname
 
+# 探测节点的 OS 级健康状况，不改动节点上的任何东西。
+sagax ssh a/node-1 --user root --check
+
 # 在同一个 shell 中复用同一份隔离的 SSH 配置。
 export SAGAX_SSH_CONFIG="$(sagax ssh use a/node-1 --user root)"
 ssh -F "$SAGAX_SSH_CONFIG" a/node-1
@@ -130,14 +133,64 @@ sagax ssh a/node-1 --user root --mux -- systemctl status kubelet
 同时退出已有 mux master，确保新签发的证书真正被使用。
 
 `sagax ssh ls` 返回与集群发现相同的 `healthy` / `stale` / `offline` 状态。
-目标不可用或尚未上报 host key 时，`sagax ssh` 以退出码 `3` 退出；Broker 的
-SSH 策略拒绝目标或 principal 时以退出码 `5` 退出，此时应联系运维方授权，不要
-重试。目标必须提供所请求的登录用户（例如 `root`），并且策略必须允许你的证书
-subject 访问该目标和 principal。
+目标不可用或尚未上报 host key 时，`sagax ssh` 以退出码 `3` 退出（`--allow-stale`
+可以覆盖 `stale`/`offline` 的情况，见下文）；Broker 的 SSH 策略拒绝目标或
+principal 时以退出码 `5` 退出，此时应联系运维方授权，不要重试。目标必须提供所
+请求的登录用户（例如 `root`），并且策略必须允许你的证书 subject 访问该目标和
+principal。
 
 SSH 配置会固定 Agent 上报的 host key（`StrictHostKeyChecking yes`，
 `UserKnownHostsFile` 位于 session 目录内），使用 `IdentitiesOnly yes`，并禁用
 密码和键盘交互认证。私钥和证书权限为 `0600`，永远不会离开本机。
+
+### 节点健康检查
+
+`kubectl get nodes` 显示 `Ready` 并不代表节点的操作系统是健康的。PID 1 冻结时
+Pod 仍然可以是 `Running`，coredump 风暴或存储卡顿会把负载拉高，根分区也可能被
+写满；`kubectl debug node/<node>` 在这种情况下也帮不上忙：创建 debug sandbox
+可能依赖 PID 1，从而卡住。怀疑节点层面有问题，或者准备依赖某个节点做恢复时，
+先通过 SSH 执行一次只读探测：
+
+```bash
+sagax ssh a/node-1 --user root --check
+sagax ssh a/node-1 --user root --check --json   # stdout 不是 TTY 时的默认输出
+```
+
+探测会带超时地向 PID 1 询问状态，并读取负载、内存、根分区使用率和进程数量。
+它不上传任何文件，也不改动节点上的任何东西。
+
+| 检查项 | `critical` | `warning` |
+|--------|-----------|-----------|
+| `systemd` | PID 1 在 10 秒内没有响应 `systemctl is-system-running`，或状态为 `maintenance`、`offline` | `degraded`，或 `starting` 这类过渡状态 |
+| `memory` | 可用内存低于 100 MiB | 可用内存低于 5% |
+| `disk` | 根分区使用率达到 95% 及以上 | 达到 85% 及以上 |
+| `load` | 不会判为 critical | 负载超过 CPU 数量 |
+
+节点无法回答的检查项记为 `unknown`，不影响 verdict。
+
+| 退出码 | Verdict | 含义 |
+|--------|---------|------|
+| `0` | `ok`、`degraded` | 节点可达。`degraded` 表示至少有一项 warning，请阅读 `checks`。 |
+| `6` | `critical`、`unreachable` | 会话没能建立、探测没有完成，或者有检查项为 critical。这是健康结论，不是熔断：请阅读 `checks` 和 `error`。 |
+
+`--check-timeout`（默认 `60s`）限制整个探测的时间。PID 1 冻结的节点仍然可能
+接受登录，但 PAM 可能先卡住几十秒，所以默认值远高于正常的登录时间。
+
+### 访问 stale 的目标
+
+目标的心跳是 `stale` 或 `offline` 时，`sagax ssh` 会拒绝连接，因为节点可能已经
+被销毁。节点恢复场景下情况可能相反：节点上的 Agent 已经挂了，而 `sshd` 仍然在
+响应。这时在 `ssh use`、`ssh <target>` 或 `--check` 后加上 `--allow-stale`
+强制尝试：
+
+```bash
+sagax ssh a/node-1 --user root --allow-stale -- systemctl status kubelet
+```
+
+Broker 会为 stale 的目标签发证书，并在日志里记录 `allow_stale=true`。host key
+固定和 SSH 策略照常生效，没有 host key 的目标仍然会被拒绝。目标在最后一次心跳
+的两倍 offline 阈值（`--offline-after`，默认即 10 分钟）之后会被 Broker 遗忘，
+`--allow-stale` 无法访问已经不在注册表里的目标。
 
 ## CLI 约定
 
@@ -154,8 +207,9 @@ SSH 配置会固定 Agent 上报的 host key（`StrictHostKeyChecking yes`，
 | `sagax use <cluster> [--print-path]` | 校验集群 `healthy`，写入 `/tmp/sagax-<session>-<cluster>/kubeconfig`（`0600`），打印路径 |
 | `sagax exec <cluster> -- <cmd...>` | 健康检查、临时 kubeconfig、注入 `KUBECONFIG`、透传子进程退出码 |
 | `sagax ssh ls [--json]` | `GET /v1/ssh/targets`；非 TTY 默认输出紧凑 JSON |
-| `sagax ssh use <target> [--user USER] [--mux]` | 健康检查、session 密钥 + 短期证书，写入 `/tmp/sagax-<session>-ssh-<target>/config`，打印路径 |
-| `sagax ssh <target> [--user USER] [--mux] [-- <cmd...>]` | 同 `ssh use`，然后执行 `ssh -F <config> <target>`；透传子进程退出码 |
+| `sagax ssh use <target> [--user USER] [--allow-stale] [--mux]` | 健康检查、session 密钥 + 短期证书，写入 `/tmp/sagax-<session>-ssh-<target>/config`，打印路径 |
+| `sagax ssh <target> [--user USER] [--allow-stale] [--mux] [-- <cmd...>]` | 同 `ssh use`，然后执行 `ssh -F <config> <target>`；透传子进程退出码 |
+| `sagax ssh <target> --check [--json] [--check-timeout DUR]` | 通过 SSH 执行只读的节点健康探测；非 TTY 默认输出紧凑 JSON；节点不可达或存在 critical 项时退出码为 `6` |
 | `sagax skill install [--scope user\|project]` | 写入内嵌的 `SKILL.md` |
 | `sagax skill print` | 打印内嵌的 `SKILL.md` |
 | `sagax instructions [--scope user\|project] [--write]` | 打印或写入内嵌的 `AGENTS.md` 约定 |
@@ -251,16 +305,19 @@ sagax ls --json   # 管道中输出紧凑 JSON，TTY 中输出人类可读表格
 | `3` | 凭据尚未上报（`credentials_unavailable`，HTTP 409） | 集群是健康的；Agent 会在重发间隔内重新上报 kubeconfig，稍后重试或重启该集群的 Agent |
 | `4` | 未认证（没有客户端身份、证书过期或 HTTP 401） | 向运维方索取一次性 token 并执行 `sagax login`，不要重试 |
 | `5` | SSH 被拒绝（已认证，但 Broker 策略拒绝该目标或 principal） | 联系运维方在 SSH 策略中授权，不要重试 |
+| `6` | `sagax ssh <target> --check` 判定节点不可达或存在 critical 项 | 健康结论而非熔断；阅读 JSON 输出里的 `checks` |
 
-`sagax exec` 和 `sagax ssh` 会原样透传子进程退出码。缺少或过期的客户端身份
-会在 stderr 中报告，并附带一条可直接执行的 `sagax login` 命令。
+`sagax exec` 和 `sagax ssh` 会原样透传子进程退出码。`sagax ssh <target> --check`
+不会执行子命令，所以它的 `6` 是 sagax 自己给出的。缺少或过期的客户端身份会在
+stderr 中报告，并附带一条可直接执行的 `sagax login` 命令。
 
 ## Codex skill 与规则
 
 CLI 内嵌了一份 Skill 和一份 `AGENTS.md` 约定，用来教会 Codex 上面的流程：先发现、
 只用 `healthy` 集群和 SSH 目标、遇到退出码 `3`（不可用）、`4`（没有客户端身份：
-索取一次性 token，不要重试）和 `5`（SSH 策略拒绝）就停止、永远不碰
-`~/.kube/config`、`~/.ssh/config` 和 `~/.ssh/known_hosts`。
+索取一次性 token，不要重试）和 `5`（SSH 策略拒绝）就停止、怀疑节点 OS 有问题时用
+`sagax ssh <target> --check` 检查节点健康、永远不碰 `~/.kube/config`、
+`~/.ssh/config` 和 `~/.ssh/known_hosts`。
 
 ```bash
 sagax skill print                           # 查看内嵌的 SKILL.md

@@ -506,6 +506,7 @@ DaemonSet 默认使用 chart 级别的调度设置。如果要在带 taint 的�
 ```bash
 sagax ssh ls --json
 sagax ssh a/node-1 --user root -- hostname
+sagax ssh a/node-1 --user root --check   # 只读的节点健康探测
 export SAGAX_SSH_CONFIG="$(sagax ssh use a/node-1 --user root)"
 ssh -F "$SAGAX_SSH_CONFIG" a/node-1
 ```
@@ -518,7 +519,10 @@ channel；生成的配置还会使用 `ServerAliveInterval`，因此网络路径
 CLI 会在 `/tmp/sagax-<session>-ssh-<target>/` 下写入 session 级 ed25519 密钥、
 签名后的 `-cert.pub`、固定了上报 host key 的 `known_hosts`，以及禁用密码认证的
 `ssh_config`。目标 stale/offline 或缺少 host key 时，`sagax ssh` 以退出码 `3`
-退出；Broker 策略拒绝时以退出码 `5` 退出。
+退出；Broker 策略拒绝时以退出码 `5` 退出。节点恢复时可以用 `--allow-stale`
+跳过 stale/offline 检查；`sagax ssh <target> --check` 会执行一次只读的健康探测，
+节点不可达或存在 critical 项时以退出码 `6` 退出（见用户指南的
+[节点健康检查](user-guide.zh-CN.md#节点健康检查)）。
 
 ### SSH API
 
@@ -528,6 +532,10 @@ CLI 会在 `/tmp/sagax-<session>-ssh-<target>/` 下写入 session 级 ed25519 �
   用户证书、CA 公钥、允许的 principal 和过期时间。只接受 ed25519 公钥；服务端
   永远不会收到私钥。principal 会与目标的 `users` 列表和策略取交集，因此客户端
   不能请求任意用户。
+- 目标处于 `stale` 或 `offline` 时，签发请求返回 `409 ssh_target_unavailable`，
+  除非请求里带 `allow_stale: true`（用于节点恢复）。此时 Broker 会在日志中记录
+  `allow_stale=true`，但策略和 host key 要求不变。目标在最后一次心跳的两倍
+  `--offline-after`（默认 10 分钟）之后会被删除。
 
 ## Agent 凭据模式
 
