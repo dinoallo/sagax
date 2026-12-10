@@ -208,6 +208,7 @@ container port instead.
 | `persistence.selector` | map | `{}` | PVC selector |
 | `status.staleAfter` | string | `60s` | Heartbeat age before `stale` |
 | `status.offlineAfter` | string | `300s` | Heartbeat age before `offline` |
+| `status.sshTargetRetention` | string | `24h` | How long an SSH target stays registered after its last heartbeat |
 | `status.sweepInterval` | string | `10s` | Status sweeper interval |
 | `maxBodyBytes` | int | `4194304` | Maximum heartbeat body size |
 | `livenessProbe` | map | tcp probe, 5s/10s | Liveness probe settings |

@@ -13,6 +13,7 @@ CERT_DIR=${CERT_DIR:-$ROOT/deploy/certs/out}
 RUNTIME_DIR=${RUNTIME_DIR:-$ROOT/deploy/runtime}
 STALE_AFTER=${STALE_AFTER:-60s}
 OFFLINE_AFTER=${OFFLINE_AFTER:-300s}
+SSH_TARGET_RETENTION=${SSH_TARGET_RETENTION:-24h}
 # Optional SSH user-certificate signing. Set SSH_ENABLED=true and provide
 # ssh_user_ca in CERT_DIR plus ssh-policy.json in RUNTIME_DIR.
 SSH_ENABLED=${SSH_ENABLED:-false}
@@ -41,6 +42,7 @@ docker run -d --name "$CONTAINER" --network host \
   --state-file /state/state.json \
   --stale-after "$STALE_AFTER" \
   --offline-after "$OFFLINE_AFTER" \
+  --ssh-target-retention "$SSH_TARGET_RETENTION" \
   ${SSH_ARGS[@]+"${SSH_ARGS[@]}"}
 
 sleep 1

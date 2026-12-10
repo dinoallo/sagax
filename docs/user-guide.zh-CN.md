@@ -189,8 +189,10 @@ sagax ssh a/node-1 --user root --allow-stale -- systemctl status kubelet
 
 Broker 会为 stale 的目标签发证书，并在日志里记录 `allow_stale=true`。host key
 固定和 SSH 策略照常生效，没有 host key 的目标仍然会被拒绝。目标在最后一次心跳
-的两倍 offline 阈值（`--offline-after`，默认即 10 分钟）之后会被 Broker 遗忘，
-`--allow-stale` 无法访问已经不在注册表里的目标。
+之后还会保留 `--ssh-target-retention` 这么久（默认 24 小时；Helm 为
+`status.sshTargetRetention`），因此节点 Agent 已经挂了几个小时，目标仍会以
+`offline` 状态留在列表里，而不是被遗忘。已经被 Broker 遗忘的目标则无法用
+`--allow-stale` 访问。
 
 ## CLI 约定
 

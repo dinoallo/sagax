@@ -108,6 +108,7 @@
       "properties": {
         "staleAfter": { "type": "string" },
         "offlineAfter": { "type": "string" },
+        "sshTargetRetention": { "type": "string" },
         "sweepInterval": { "type": "string" }
       }
     },

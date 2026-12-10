@@ -534,8 +534,9 @@ CLI 会在 `/tmp/sagax-<session>-ssh-<target>/` 下写入 session 级 ed25519 �
   不能请求任意用户。
 - 目标处于 `stale` 或 `offline` 时，签发请求返回 `409 ssh_target_unavailable`，
   除非请求里带 `allow_stale: true`（用于节点恢复）。此时 Broker 会在日志中记录
-  `allow_stale=true`，但策略和 host key 要求不变。目标在最后一次心跳的两倍
-  `--offline-after`（默认 10 分钟）之后会被删除。
+  `allow_stale=true`，但策略和 host key 要求不变。目标在最后一次心跳的
+  `--ssh-target-retention`（默认 24 小时）之后会被删除，因此节点 Agent 宕机期间
+  仍然可以用 `allow_stale` 访问它。
 
 ## Agent 凭据模式
 
@@ -620,7 +621,9 @@ Broker 以**服务端收到心跳的时间** `last_seen_at` 为基准，避免�
 | `> 300s` | `offline` |
 
 后台每 `10s` 扫描一次，查询时也会实时重算。三个间隔均可通过
-`--stale-after`、`--offline-after`、`--sweep-interval` 配置。
+`--stale-after`、`--offline-after`、`--sweep-interval` 配置。同一个扫描任务会在
+SSH 目标最后一次心跳的 `--ssh-target-retention`（默认 `24h`，Helm 为
+`status.sshTargetRetention`）之后将其删除，与上面的阈值无关。
 
 ## HTTP API
 

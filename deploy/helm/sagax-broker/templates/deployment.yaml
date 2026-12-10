@@ -143,6 +143,11 @@ spec:
             - {{ .Values.status.staleAfter | quote }}
             - --offline-after
             - {{ .Values.status.offlineAfter | quote }}
+            {{- /* Absent on --reuse-values upgrades from older charts; empty falls back to the sagaxd default. */}}
+            {{- with .Values.status.sshTargetRetention }}
+            - --ssh-target-retention
+            - {{ . | quote }}
+            {{- end }}
             - --sweep-interval
             - {{ .Values.status.sweepInterval | quote }}
             - --max-body-bytes

@@ -150,6 +150,9 @@ ssh:
 status:
   staleAfter: 60s
   offlineAfter: 300s
+  # How long an SSH target stays registered after its last heartbeat. An
+  # offline target can be reached with --allow-stale until it is dropped.
+  sshTargetRetention: 24h
   sweepInterval: 10s
 
 maxBodyBytes: 4194304

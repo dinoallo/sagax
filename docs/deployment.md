@@ -594,8 +594,9 @@ the node is unreachable or a check is critical (see the user guide's
   A `stale` or `offline` target is refused with `409 ssh_target_unavailable`
   unless the request carries `allow_stale: true` (node recovery). The broker
   then logs the issuance with `allow_stale=true`; the policy and the host key
-  requirement are unchanged. A target is dropped twice `--offline-after` after
-  its last heartbeat (10 minutes with defaults).
+  requirement are unchanged. A target is dropped `--ssh-target-retention`
+  after its last heartbeat (24 hours with defaults), so it stays available
+  to `allow_stale` while its node agent is down.
 
 ## Agent credential modes
 
@@ -684,7 +685,9 @@ clock drift. With the default thresholds:
 
 The sweeper runs every `10s`, and status is also recomputed on every read. All
 three intervals are configurable with `--stale-after`, `--offline-after`, and
-`--sweep-interval`.
+`--sweep-interval`. The same sweeper forgets an SSH target
+`--ssh-target-retention` after its last heartbeat (`24h` by default, Helm
+`status.sshTargetRetention`), independently of the thresholds above.
 
 ## HTTP API
 

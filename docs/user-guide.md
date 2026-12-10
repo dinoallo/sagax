@@ -213,9 +213,11 @@ sagax ssh a/node-1 --user root --allow-stale -- systemctl status kubelet
 
 The broker then signs for the stale target and logs `allow_stale=true`. The
 host key pin and the SSH policy still apply, and a target without a host key
-is still refused. The broker forgets a target twice the offline threshold
-(`--offline-after`, so 10 minutes by default) after its last heartbeat;
-`--allow-stale` cannot reach a target that is no longer registered.
+is still refused. A target stays registered for `--ssh-target-retention`
+after its last heartbeat (24 hours by default; Helm
+`status.sshTargetRetention`), so a node whose agent has been down for hours
+is still listed as `offline` rather than forgotten. `--allow-stale` cannot
+reach a target that is no longer registered.
 
 ## CLI contract
 

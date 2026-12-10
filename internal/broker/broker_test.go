@@ -34,7 +34,7 @@ func testReq(name, uid, kc string) api.HeartbeatRequest {
 }
 
 func TestRegistryStatusTransitions(t *testing.T) {
-	r, err := NewRegistry(60*time.Second, 300*time.Second, "", log.New(io.Discard, "", 0))
+	r, err := NewRegistry(60*time.Second, 300*time.Second, 24*time.Hour, "", log.New(io.Discard, "", 0))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestRegistryStatusTransitions(t *testing.T) {
 }
 
 func TestRegistryUIDChangeReplacesRecord(t *testing.T) {
-	r, err := NewRegistry(60*time.Second, 300*time.Second, "", log.New(io.Discard, "", 0))
+	r, err := NewRegistry(60*time.Second, 300*time.Second, 24*time.Hour, "", log.New(io.Discard, "", 0))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestRegistryUIDChangeReplacesRecord(t *testing.T) {
 }
 
 func TestListOmitsKubeconfig(t *testing.T) {
-	r, err := NewRegistry(60*time.Second, 300*time.Second, "", log.New(io.Discard, "", 0))
+	r, err := NewRegistry(60*time.Second, 300*time.Second, 24*time.Hour, "", log.New(io.Discard, "", 0))
 	if err != nil {
 		t.Fatal(err)
 	}

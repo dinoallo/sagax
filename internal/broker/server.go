@@ -35,6 +35,9 @@ type Config struct {
 	SweepInterval time.Duration
 	MaxBodyBytes  int64
 	Logger        *log.Logger
+	// SSHTargetRetention is how long an SSH target stays registered after
+	// its last heartbeat. Zero selects the default of 24 hours.
+	SSHTargetRetention time.Duration
 	// Insecure serves plaintext HTTP without client authentication instead
 	// of mTLS. Testing only. It requires a loopback Listen address unless
 	// InsecureAllowNonLoopback is set, and it makes CAFile, CertFile and
@@ -105,6 +108,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.SweepInterval <= 0 {
 		cfg.SweepInterval = 10 * time.Second
+	}
+	if cfg.SSHTargetRetention <= 0 {
+		cfg.SSHTargetRetention = 24 * time.Hour
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = log.New(os.Stderr, "", log.LstdFlags|log.LUTC)
@@ -193,7 +199,7 @@ func New(cfg Config) (*Server, error) {
 		}
 		cfg.Logger.Printf("SSH certificate signing enabled (cert TTL %s, policy %s)", sshCA.TTL(), cfg.SSH.PolicyFile)
 	}
-	reg, err := NewRegistry(cfg.StaleAfter, cfg.OfflineAfter, cfg.StateFile, cfg.Logger)
+	reg, err := NewRegistry(cfg.StaleAfter, cfg.OfflineAfter, cfg.SSHTargetRetention, cfg.StateFile, cfg.Logger)
 	if err != nil {
 		return nil, err
 	}

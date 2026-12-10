@@ -48,7 +48,7 @@ func sshHeartbeat(t *testing.T, name, hostKey string) api.HeartbeatRequest {
 }
 
 func TestRegistrySSHTargetStatusAndMerge(t *testing.T) {
-	r, err := NewRegistry(60*time.Second, 300*time.Second, "", log.New(io.Discard, "", 0))
+	r, err := NewRegistry(60*time.Second, 300*time.Second, 24*time.Hour, "", log.New(io.Discard, "", 0))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestRegistrySSHTargetStatusAndMerge(t *testing.T) {
 }
 
 func TestRegistrySSHTargetsSurviveHeartbeatWithoutTargets(t *testing.T) {
-	r, err := NewRegistry(60*time.Second, 300*time.Second, "", log.New(io.Discard, "", 0))
+	r, err := NewRegistry(60*time.Second, 300*time.Second, 24*time.Hour, "", log.New(io.Discard, "", 0))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,9 @@ func TestRegistrySSHTargetsSurviveHeartbeatWithoutTargets(t *testing.T) {
 }
 
 func TestRegistrySSHTargetPrune(t *testing.T) {
-	r, err := NewRegistry(10*time.Millisecond, 20*time.Millisecond, "", log.New(io.Discard, "", 0))
+	// Retention (100ms) is independent of offlineAfter; the old rule of
+	// 2*offlineAfter would have dropped the target at 40ms.
+	r, err := NewRegistry(10*time.Millisecond, 20*time.Millisecond, 100*time.Millisecond, "", log.New(io.Discard, "", 0))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,10 +125,68 @@ func TestRegistrySSHTargetPrune(t *testing.T) {
 	req := testReq("a", "uid-a", "kc")
 	req.SSHTargets = []api.SSHTarget{{Name: "a/node-1", Host: "192.0.2.10", Users: []string{"root"}}}
 	r.Upsert(req, now)
-	// Retention is 2*offlineAfter = 40ms.
-	r.Sweep(now.Add(50 * time.Millisecond))
-	if got := r.ListSSHTargets(now.Add(50 * time.Millisecond)); len(got) != 0 {
-		t.Fatalf("stale target was not pruned: %+v", got)
+	at := now.Add(60 * time.Millisecond)
+	r.Sweep(at)
+	if got := r.ListSSHTargets(at); len(got) != 1 || got[0].Status != api.StatusOffline {
+		t.Fatalf("offline target was pruned before the retention elapsed: %+v", got)
+	}
+	at = now.Add(101 * time.Millisecond)
+	r.Sweep(at)
+	if got := r.ListSSHTargets(at); len(got) != 0 {
+		t.Fatalf("target outlived the retention window: %+v", got)
+	}
+}
+
+func TestRegistryRejectsNonPositiveSSHTargetRetention(t *testing.T) {
+	for _, retention := range []time.Duration{0, -time.Minute} {
+		if _, err := NewRegistry(time.Second, 2*time.Second, retention, "", nil); err == nil || !strings.Contains(err.Error(), "ssh-target-retention") {
+			t.Fatalf("retention %s: unexpected error: %v", retention, err)
+		}
+	}
+}
+
+func TestServerSSHTargetRetention(t *testing.T) {
+	start := func(retention time.Duration) *Registry {
+		t.Helper()
+		srv, err := New(Config{
+			Insecure:           true,
+			Listen:             "127.0.0.1:0",
+			StaleAfter:         time.Minute,
+			OfflineAfter:       5 * time.Minute,
+			SSHTargetRetention: retention,
+			Logger:             log.New(io.Discard, "", 0),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return srv.reg
+	}
+	// targetsAt sweeps at the given time and lists what is still registered.
+	targetsAt := func(r *Registry, at time.Time) []api.SSHTarget {
+		r.Sweep(at)
+		return r.ListSSHTargets(at)
+	}
+	now := time.Now().UTC()
+
+	// Default: a target whose agent has been down for most of a day is
+	// still listed, as offline, so allow_stale can reach it.
+	reg := start(0)
+	reg.Upsert(sshHeartbeat(t, "node-1", testHostKey(t)), now)
+	if got := targetsAt(reg, now.Add(23*time.Hour)); len(got) != 1 || got[0].Status != api.StatusOffline {
+		t.Fatalf("default retention dropped the target early: %+v", got)
+	}
+	if got := targetsAt(reg, now.Add(25*time.Hour)); len(got) != 0 {
+		t.Fatalf("default retention kept the target too long: %+v", got)
+	}
+
+	// An explicit retention replaces the default.
+	reg = start(10 * time.Minute)
+	reg.Upsert(sshHeartbeat(t, "node-1", testHostKey(t)), now)
+	if got := targetsAt(reg, now.Add(9*time.Minute)); len(got) != 1 {
+		t.Fatalf("explicit retention dropped the target early: %+v", got)
+	}
+	if got := targetsAt(reg, now.Add(11*time.Minute)); len(got) != 0 {
+		t.Fatalf("explicit retention kept the target too long: %+v", got)
 	}
 }
 
@@ -148,8 +208,8 @@ func TestServerSSHIntegration(t *testing.T) {
 	}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// offlineAfter is generous so the allow_stale requests below never race
-	// the 2*offlineAfter prune; only staleAfter drives the assertions.
+	// offlineAfter is generous so the allow_stale requests below always see
+	// the stale state; only staleAfter drives the assertions.
 	srv, err := New(Config{
 		CAFile:        bundle.CAFile,
 		CertFile:      bundle.BrokerCertFile,

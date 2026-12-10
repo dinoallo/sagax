@@ -34,6 +34,7 @@ func run() int {
 		stateFile     = flag.String("state-file", envString("SAGAX_STATE_FILE", ""), "optional JSON state file (mode 0600)")
 		staleAfter    = flag.Duration("stale-after", 60*time.Second, "heartbeat age after which a cluster is stale")
 		offlineAfter  = flag.Duration("offline-after", 300*time.Second, "heartbeat age after which a cluster is offline")
+		sshRetention  = flag.Duration("ssh-target-retention", 24*time.Hour, "how long an SSH target stays registered after its last heartbeat")
 		sweepInterval = flag.Duration("sweep-interval", 10*time.Second, "status sweeper interval")
 		maxBodyBytes  = flag.Int64("max-body-bytes", 4<<20, "maximum heartbeat request body size")
 		insecure      = flag.Bool("insecure", envBool("SAGAX_INSECURE", false), "INSECURE: serve plaintext HTTP without mTLS (testing only; needs a loopback --listen)")
@@ -66,6 +67,10 @@ func run() int {
 	}
 	if *staleAfter <= 0 || *sweepInterval <= 0 {
 		fmt.Fprintln(os.Stderr, "sagaxd: --stale-after and --sweep-interval must be positive")
+		return 2
+	}
+	if *sshRetention <= 0 {
+		fmt.Fprintln(os.Stderr, "sagaxd: --ssh-target-retention must be positive")
 		return 2
 	}
 	var k8sEnroll *identity.KubernetesConfig
@@ -113,16 +118,17 @@ func run() int {
 		return 2
 	}
 	srv, err := broker.New(broker.Config{
-		Listen:        *listen,
-		CAFile:        *caFile,
-		CertFile:      *certFile,
-		KeyFile:       *keyFile,
-		StateFile:     *stateFile,
-		StaleAfter:    *staleAfter,
-		OfflineAfter:  *offlineAfter,
-		SweepInterval: *sweepInterval,
-		MaxBodyBytes:  *maxBodyBytes,
-		Logger:        logger,
+		Listen:             *listen,
+		CAFile:             *caFile,
+		CertFile:           *certFile,
+		KeyFile:            *keyFile,
+		StateFile:          *stateFile,
+		StaleAfter:         *staleAfter,
+		OfflineAfter:       *offlineAfter,
+		SSHTargetRetention: *sshRetention,
+		SweepInterval:      *sweepInterval,
+		MaxBodyBytes:       *maxBodyBytes,
+		Logger:             logger,
 
 		Insecure:                 *insecure,
 		InsecureAllowNonLoopback: *insecureAll,
@@ -150,7 +156,7 @@ func run() int {
 	defer stop()
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.ListenAndServe() }()
-	logger.Printf("sagaxd %s starting (stale=%s offline=%s sweep=%s)", version.Version, *staleAfter, *offlineAfter, *sweepInterval)
+	logger.Printf("sagaxd %s starting (stale=%s offline=%s sweep=%s ssh_target_retention=%s)", version.Version, *staleAfter, *offlineAfter, *sweepInterval, *sshRetention)
 	select {
 	case err := <-errCh:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {

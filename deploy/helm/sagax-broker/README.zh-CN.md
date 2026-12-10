@@ -194,6 +194,7 @@ Chart 使用针对容器端口的 `tcpSocket` 探针。
 | `persistence.selector` | map | `{}` | PVC 选择器 |
 | `status.staleAfter` | string | `60s` | 心跳超过该时长变为 `stale` |
 | `status.offlineAfter` | string | `300s` | 心跳超过该时长变为 `offline` |
+| `status.sshTargetRetention` | string | `24h` | SSH 目标在最后一次心跳之后保留的时长 |
 | `status.sweepInterval` | string | `10s` | 状态扫描间隔 |
 | `maxBodyBytes` | int | `4194304` | 心跳请求体上限 |
 | `livenessProbe` | map | tcp 探针，5s/10s | 存活探针配置 |

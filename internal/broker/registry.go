@@ -48,27 +48,37 @@ type Registry struct {
 	clusters     map[string]*Record
 	staleAfter   time.Duration
 	offlineAfter time.Duration
-	stateFile    string
-	logger       *log.Logger
+	// sshTargetRetention is how long an SSH target stays registered after
+	// its last heartbeat. It is independent of offlineAfter so that a node
+	// whose agent has been down for hours can still be reached with
+	// --allow-stale.
+	sshTargetRetention time.Duration
+	stateFile          string
+	logger             *log.Logger
 }
 
-// NewRegistry creates an empty registry.
-func NewRegistry(staleAfter, offlineAfter time.Duration, stateFile string, logger *log.Logger) (*Registry, error) {
+// NewRegistry creates an empty registry. sshTargetRetention is how long an
+// SSH target outlives its last heartbeat before the sweeper drops it.
+func NewRegistry(staleAfter, offlineAfter, sshTargetRetention time.Duration, stateFile string, logger *log.Logger) (*Registry, error) {
 	if staleAfter <= 0 || offlineAfter <= 0 {
 		return nil, fmt.Errorf("stale-after and offline-after must be positive")
 	}
 	if offlineAfter <= staleAfter {
 		return nil, fmt.Errorf("offline-after (%s) must be greater than stale-after (%s)", offlineAfter, staleAfter)
 	}
+	if sshTargetRetention <= 0 {
+		return nil, fmt.Errorf("ssh-target-retention must be positive")
+	}
 	if logger == nil {
 		logger = log.New(os.Stderr, "", log.LstdFlags|log.LUTC)
 	}
 	r := &Registry{
-		clusters:     make(map[string]*Record),
-		staleAfter:   staleAfter,
-		offlineAfter: offlineAfter,
-		stateFile:    stateFile,
-		logger:       logger,
+		clusters:           make(map[string]*Record),
+		staleAfter:         staleAfter,
+		offlineAfter:       offlineAfter,
+		sshTargetRetention: sshTargetRetention,
+		stateFile:          stateFile,
+		logger:             logger,
 	}
 	if stateFile != "" {
 		if err := r.load(); err != nil {
@@ -236,12 +246,13 @@ func (r *Registry) Sweep(now time.Time) {
 			rec.StatusReason = reason
 			changed = true
 		}
-		// Node targets outlive the offline window briefly so operators can
-		// see the failure, then disappear.
-		retention := r.offlineAfter * 2
+		// Node targets outlive the offline window so operators can reach a
+		// node whose agent is down (see allow_stale). They disappear once
+		// they have been silent for the retention window.
 		for name, target := range rec.SSHTargets {
-			if now.Sub(target.LastSeenAt) > retention {
-				r.logger.Printf("cluster=%s ssh_target=%s removed after retention", rec.ClusterName, name)
+			if age := now.Sub(target.LastSeenAt); age > r.sshTargetRetention {
+				r.logger.Printf("cluster=%s ssh_target=%s removed after retention (last seen %s ago, retention %s)",
+					rec.ClusterName, name, truncateDuration(age), r.sshTargetRetention)
 				delete(rec.SSHTargets, name)
 				changed = true
 			}
