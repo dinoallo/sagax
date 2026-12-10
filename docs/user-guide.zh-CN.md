@@ -40,6 +40,10 @@ sagax login https://192.168.128.103:8443
 unset SAGAX_ENROLL_TOKEN
 ```
 
+如果 token 来自 `kubectl create token`，还需要加上 `--ca ca.crt`：ServiceAccount
+token 不内嵌 CA 指纹。`sagax token new --ca ca.crt` 生成的 token 内嵌了指纹，
+不需要额外参数。
+
 `sagax login` 在本地生成私钥，向 `POST /v1/enroll` 提交证书签名请求，用签发
 出来的身份向 Broker 验证一次，然后保存：
 

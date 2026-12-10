@@ -26,6 +26,59 @@ helm upgrade --install sagax-broker deploy/helm/sagax-broker \
 如果镜像在私有仓库中，请同时设置 `image.repository` 和 `image.tag`
 （可选 `imagePullSecrets`）。
 
+### 证书签发（推荐）
+
+不开启签发时，每个 CLI 用户都需要 `ca.crt`、`cli.crt` 和 `cli.key`。开启后，
+用户拿到一次性 token，只需一条命令就能换取短期客户端证书：
+
+```bash
+helm upgrade --install sagax-broker deploy/helm/sagax-broker \
+  --namespace sagax-system --create-namespace \
+  --set-file tls.ca="$CERT_DIR/ca.crt" \
+  --set-file tls.caKey="$CERT_DIR/ca.key" \
+  --set-file tls.cert="$CERT_DIR/broker.crt" \
+  --set-file tls.key="$CERT_DIR/broker.key" \
+  --set enrollment.enabled=true \
+  --set enrollment.kubernetes.enabled=true \
+  --set persistence.enabled=true
+```
+
+`tls.caKey` 是必填的，因为 `sagaxd` 用 CA 私钥签发 CLI 客户端证书。使用
+`tls.existingSecret` 时，该 Secret 也必须包含 `ca.key`。
+
+开启 Kubernetes 签发后，签发一个 15 分钟的 token 交给用户：
+
+```bash
+kubectl -n sagax-system create token sagax-enroller \
+  --audience sagax-enroll --duration 15m
+```
+
+用户随后执行：
+
+```bash
+SAGAX_ENROLL_TOKEN=<token> sagax login --ca ca.crt https://<broker-address>:8443
+```
+
+用 `--ca` 传入 Broker 的 CA 公钥证书：ServiceAccount token 不内嵌 CA 指纹。
+Broker 通过 TokenReview API 校验 token，集群内不保存长期秘密。
+`enrollment.kubernetes.issuerGroups` 可以把签发 token 的权限委派给团队，
+而无需授予 cluster-admin。
+
+也可以用 `enrollment.tokenSecret` 挂载由 `sagax token new` 生成的 token 记录
+Secret。这种方式同样适用于 Kubernetes 之外的 Broker：
+
+```bash
+sagax token new --ttl 1h --subject alice --ca ca.crt --out tokens.json
+kubectl -n sagax-system create secret generic sagax-enroll-tokens \
+  --from-file=tokens.json=tokens.json \
+  --dry-run=client -o yaml | kubectl apply -f -
+```
+
+```bash
+--set enrollment.enabled=true \
+--set enrollment.tokenSecret=sagax-enroll-tokens
+```
+
 ### TLS
 
 Chart 会创建一个包含 `ca.crt`、`tls.crt` 和 `tls.key` 的
@@ -97,6 +150,14 @@ Chart 使用针对容器端口的 `tcpSocket` 探针。
 | `serviceAccount.create` | bool | `true` | 是否创建 ServiceAccount |
 | `serviceAccount.name` | string | `""` | ServiceAccount 名称；默认取 chart fullname |
 | `serviceAccount.annotations` | map | `{}` | ServiceAccount 注解 |
+| `enrollment.enabled` | bool | `false` | 启用 CLI 证书签发 |
+| `enrollment.certTTL` | string | `24h` | 签发的客户端证书有效期 |
+| `enrollment.tokenSecret` | string | `""` | 包含一次性 token 记录 JSON 的 Secret |
+| `enrollment.tokenKey` | string | `tokens.json` | token Secret 中的 key |
+| `enrollment.kubernetes.enabled` | bool | `false` | 通过 TokenReview 校验 ServiceAccount token |
+| `enrollment.kubernetes.serviceAccountName` | string | `sagax-enroller` | 用户呈现 token 的 ServiceAccount |
+| `enrollment.kubernetes.audience` | string | `sagax-enroll` | TokenReview 要求的 audience |
+| `enrollment.kubernetes.issuerGroups` | list | `[]` | 允许为该 ServiceAccount 签发 token 的组 |
 | `podSecurityContext` | map | 非 root，`65534:65534`，`fsGroupChangePolicy: OnRootMismatch` | Pod 安全上下文 |
 | `securityContext` | map | 丢弃 `ALL`、只读根文件系统 | 容器安全上下文 |
 | `service.type` | string | `ClusterIP` | `ClusterIP`、`NodePort` 或 `LoadBalancer` |
@@ -181,7 +242,9 @@ SSH 签名要求 mTLS，`insecure.enabled=true` 时会被拒绝。节点侧 `ssh
 ## 安全说明
 
 - Chart 以非 root 用户运行 `sagaxd`，根文件系统只读，并丢弃全部能力。
-- ServiceAccount 不挂载 API token；Broker 不调用 Kubernetes API。
+- 未开启 `enrollment.kubernetes.enabled` 时，ServiceAccount 不挂载 API token，
+  Broker 也不调用 Kubernetes API。开启后 Broker 会挂载自己的 token，并获得仅限
+  创建 TokenReview 的 ClusterRole。
 - TLS Secret 保存服务端私钥，请限制访问。
 - `insecure.enabled` 会完全去掉 TLS 和客户端认证，任何能访问 Service 的人都能
   读取集群凭据。仅用于测试。

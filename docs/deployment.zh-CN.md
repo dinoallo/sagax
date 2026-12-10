@@ -376,8 +376,10 @@ kubectl -n sagax-system create token sagax-enroller \
   --audience sagax-enroll --duration 15m
 ```
 
-用户把这个 token 交给 `sagax login`。Broker 通过 TokenReview API 校验它，并
-检查 ServiceAccount 名称和 audience。集群内不落任何长期秘密，并且可以用
+用户把这个 token 和 Broker 的 CA 公钥证书一起交给 `sagax login`。ServiceAccount
+token 不内嵌 CA 指纹，因此 CLI 需要 `--ca ca.crt` 来校验 Broker（`sagax token new
+--ca` 生成的 token 内嵌了指纹，不需要这个参数）。Broker 通过 TokenReview API
+校验它，并检查 ServiceAccount 名称和 audience。集群内不落任何长期秘密，并且可以用
 `enrollment.kubernetes.issuerGroups` 把「签发 token」的权限委派给团队负责人，
 而无需授予 cluster-admin。
 
@@ -385,11 +387,12 @@ kubectl -n sagax-system create token sagax-enroller \
 
 ```bash
 read -rs SAGAX_ENROLL_TOKEN && export SAGAX_ENROLL_TOKEN
-sagax login https://192.168.128.103:8443
+sagax login --ca ca.crt https://192.168.128.103:8443
 unset SAGAX_ENROLL_TOKEN
 ```
 
-token 从环境变量读取，不会进入 argv 或 shell history。`sagax login` 在本地生成
+`--ca` 只在 token 不带 CA 指纹时需要，`kubectl create token` 签发的 token 就是
+这种情况。token 从环境变量读取，不会进入 argv 或 shell history。`sagax login` 在本地生成
 私钥、提交证书签名请求，并把签发的证书写入 `~/.config/sagax/identity/`
 （权限 `0600`）。它同时会生成 `~/.config/sagax/config.json`，之后所有命令都
 不需要任何参数（见第一部分的[登录](user-guide.zh-CN.md#登录)）。

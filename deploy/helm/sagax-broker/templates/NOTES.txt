@@ -28,8 +28,14 @@ Verify the rollout:
   kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ include "sagax-broker.fullname" . }}
 
 {{- if .Values.enrollment.enabled }}
+{{- if .Values.enrollment.kubernetes.enabled }}
+Certificate enrollment is enabled. ServiceAccount tokens do not embed a CA
+pin, so CLI users pass the public broker CA:
+  SAGAX_ENROLL_TOKEN=<token> sagax login --ca ca.crt {{ include "sagax-broker.scheme" . }}://<broker-address>:{{ .Values.service.port }}
+{{- else }}
 Certificate enrollment is enabled. CLI users run:
   SAGAX_ENROLL_TOKEN=<token> sagax login {{ include "sagax-broker.scheme" . }}://<broker-address>:{{ .Values.service.port }}
+{{- end }}
 
 {{- if .Values.enrollment.kubernetes.enabled }}
 Mint a 15-minute enrollment token with kubectl:

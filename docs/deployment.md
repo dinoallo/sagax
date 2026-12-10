@@ -409,8 +409,11 @@ kubectl -n sagax-system create token sagax-enroller \
   --audience sagax-enroll --duration 15m
 ```
 
-The user passes that token to `sagax login`. The broker validates it through
-the TokenReview API and checks the ServiceAccount name and audience. No
+The user passes that token to `sagax login` together with the public broker
+CA certificate. ServiceAccount tokens do not embed a CA pin, so the CLI needs
+`--ca ca.crt` to verify the broker (tokens from `sagax token new --ca` embed
+the pin and need no flag). The broker validates the token through the
+TokenReview API and checks the ServiceAccount name and audience. No
 long-lived secret exists in the cluster, and
 `enrollment.kubernetes.issuerGroups` can delegate token minting to a team
 without granting cluster-admin.
@@ -419,13 +422,15 @@ without granting cluster-admin.
 
 ```bash
 read -rs SAGAX_ENROLL_TOKEN && export SAGAX_ENROLL_TOKEN
-sagax login https://192.168.128.103:8443
+sagax login --ca ca.crt https://192.168.128.103:8443
 unset SAGAX_ENROLL_TOKEN
 ```
 
-The token is read from the environment so it never reaches argv or shell
-history. `sagax login` generates a private key locally, sends a certificate
-signing request, and stores the issued certificate under
+`--ca` is only needed when the token does not carry a CA pin, which is the
+case for `kubectl create token`. The token is read from the environment so it
+never reaches argv or shell history. `sagax login` generates a private key
+locally, sends a certificate signing request, and stores the issued certificate
+under
 `~/.config/sagax/identity/` (mode `0600`). It also writes
 `~/.config/sagax/config.json`, so every later command works with no flags
 (see [Log in](user-guide.md#log-in) in Part 1).

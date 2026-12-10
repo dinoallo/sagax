@@ -45,6 +45,10 @@ sagax login https://192.168.128.103:8443
 unset SAGAX_ENROLL_TOKEN
 ```
 
+If the token came from `kubectl create token`, also pass `--ca ca.crt`:
+ServiceAccount tokens do not embed a CA pin. Tokens minted with
+`sagax token new --ca ca.crt` embed one and need no extra flag.
+
 `sagax login` generates a private key locally, sends a certificate signing
 request to `POST /v1/enroll`, verifies the issued identity against the
 broker, and stores:

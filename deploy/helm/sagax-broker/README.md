@@ -57,10 +57,11 @@ kubectl -n sagax-system create token sagax-enroller \
 The user then runs:
 
 ```bash
-SAGAX_ENROLL_TOKEN=<token> sagax login https://<broker-address>:8443
+SAGAX_ENROLL_TOKEN=<token> sagax login --ca ca.crt https://<broker-address>:8443
 ```
 
-The broker validates the token through the TokenReview API, so no long-lived
+Pass the public broker CA with `--ca`: ServiceAccount tokens do not embed a
+CA pin. The broker validates the token through the TokenReview API, so no long-lived
 secret is stored in the cluster. `enrollment.kubernetes.issuerGroups` can
 delegate token minting to a team without granting cluster-admin.
 
@@ -163,6 +164,14 @@ container port instead.
 | `serviceAccount.create` | bool | `true` | Create a ServiceAccount |
 | `serviceAccount.name` | string | `""` | ServiceAccount name; defaults to the chart fullname |
 | `serviceAccount.annotations` | map | `{}` | ServiceAccount annotations |
+| `enrollment.enabled` | bool | `false` | Enable CLI certificate enrollment |
+| `enrollment.certTTL` | string | `24h` | Lifetime of issued client certificates |
+| `enrollment.tokenSecret` | string | `""` | Secret containing the one-time token record JSON |
+| `enrollment.tokenKey` | string | `tokens.json` | Key inside the token Secret |
+| `enrollment.kubernetes.enabled` | bool | `false` | Validate ServiceAccount tokens through TokenReview |
+| `enrollment.kubernetes.serviceAccountName` | string | `sagax-enroller` | ServiceAccount users present a token for |
+| `enrollment.kubernetes.audience` | string | `sagax-enroll` | Audience required by the TokenReview check |
+| `enrollment.kubernetes.issuerGroups` | list | `[]` | Groups allowed to mint tokens for that ServiceAccount |
 | `podSecurityContext` | map | non-root, `65534:65534`, `fsGroupChangePolicy: OnRootMismatch` | Pod security context |
 | `securityContext` | map | drop `ALL`, read-only root FS | Container security context |
 | `service.type` | string | `ClusterIP` | `ClusterIP`, `NodePort` or `LoadBalancer` |
@@ -250,8 +259,10 @@ node-side `sshd` setup.
 
 - The chart runs `sagaxd` as a non-root user with a read-only root filesystem
   and drops all capabilities.
-- The ServiceAccount does not mount an API token; the broker never calls the
-  Kubernetes API.
+- Without `enrollment.kubernetes.enabled`, the ServiceAccount does not mount
+  an API token and the broker never calls the Kubernetes API. With it enabled,
+  the broker mounts its token and gets a ClusterRole limited to creating
+  TokenReviews.
 - The TLS Secret holds the server private key. Restrict access to it.
 - `insecure.enabled` removes TLS and client authentication entirely. Anyone
   who can reach the Service can then read cluster credentials. Testing only.
