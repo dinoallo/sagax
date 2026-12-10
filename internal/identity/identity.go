@@ -3,7 +3,10 @@
 // validation, and short-lived client certificate issuance.
 package identity
 
-import "time"
+import (
+	"crypto/x509"
+	"time"
+)
 
 // Enrollment authentication methods. They are recorded on issued
 // certificates and in the broker log for auditing.
@@ -20,6 +23,9 @@ const (
 const (
 	EnrolledOrg = "sagax"
 	EnrolledOU  = "enrolled"
+	// AgentOU marks agent certificates. Agents report cluster and SSH host
+	// state, so they must be distinguishable from enrolled user certificates.
+	AgentOU = "agent"
 )
 
 // Identity is the resolved caller of an enrollment request.
@@ -35,4 +41,21 @@ type Identity struct {
 	Method string
 	// ExpiresAt is when the credential stops being valid.
 	ExpiresAt time.Time
+}
+
+// IsAgentCert reports whether a certificate was issued to a sagax agent.
+func IsAgentCert(cert *x509.Certificate) bool {
+	return hasOU(cert, AgentOU)
+}
+
+func hasOU(cert *x509.Certificate, want string) bool {
+	if cert == nil {
+		return false
+	}
+	for _, ou := range cert.Subject.OrganizationalUnit {
+		if ou == want {
+			return true
+		}
+	}
+	return false
 }

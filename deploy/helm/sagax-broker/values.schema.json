@@ -90,6 +90,19 @@
         "selector": { "type": "object" }
       }
     },
+    "ssh": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "userCAKeySecret": { "type": "string" },
+        "userCAKey": { "type": "string" },
+        "userCA": { "type": "string" },
+        "certTTL": { "type": "string" },
+        "policyConfigMap": { "type": "string" },
+        "policyKey": { "type": "string" },
+        "policy": { "type": "string" }
+      }
+    },
     "status": {
       "type": "object",
       "properties": {

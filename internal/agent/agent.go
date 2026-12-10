@@ -49,6 +49,11 @@ type Config struct {
 	Summary        string
 	Capabilities   []string
 	Once           bool
+	// SSHOnly runs the agent as an SSH target reporter. It does not load or
+	// mint a kubeconfig, so it can run as a DaemonSet on every node.
+	SSHOnly bool
+	// SSHHosts lists the SSH targets reported with each heartbeat.
+	SSHHosts []SSHHost
 }
 
 // Run reports immediately, then on every interval until ctx is cancelled.
@@ -67,7 +72,7 @@ func Run(ctx context.Context, cfg Config, logger *log.Logger) error {
 		source = KubeconfigSourceFile
 	}
 	cfg.KubeconfigSource = source
-	if cfg.APIServer == "" && source == KubeconfigSourceTokenRequest {
+	if cfg.APIServer == "" && source == KubeconfigSourceTokenRequest && !cfg.SSHOnly {
 		return fmt.Errorf("external API server is required when --kubeconfig-source=%s", KubeconfigSourceTokenRequest)
 	}
 	if cfg.Interval <= 0 {
@@ -82,11 +87,22 @@ func Run(ctx context.Context, cfg Config, logger *log.Logger) error {
 	if logger == nil {
 		logger = log.New(os.Stderr, "", log.LstdFlags|log.LUTC)
 	}
-	provider, err := newCredentialProvider(cfg)
-	if err != nil {
-		return err
+	var provider credentialProvider
+	if cfg.SSHOnly {
+		if len(cfg.SSHHosts) == 0 {
+			// A single target configured entirely through SSH_* environment
+			// variables, which is the DaemonSet default.
+			cfg.SSHHosts = []SSHHost{{}}
+		}
+		logger.Printf("ssh-only mode with %d target(s)", len(cfg.SSHHosts))
+	} else {
+		var err error
+		provider, err = newCredentialProvider(cfg)
+		if err != nil {
+			return err
+		}
+		logger.Printf("credential source=%s", source)
 	}
-	logger.Printf("credential source=%s", source)
 	if cfg.Insecure && strings.HasPrefix(strings.ToLower(cfg.BrokerURL), "http://") {
 		logger.Printf("WARNING: insecure plaintext connection to broker %s (no TLS, no client authentication); testing only", cfg.BrokerURL)
 	}
@@ -103,7 +119,11 @@ func Run(ctx context.Context, cfg Config, logger *log.Logger) error {
 		return err
 	}
 	if len(cfg.Capabilities) == 0 {
-		cfg.Capabilities = []string{api.CapabilityK8sAdmin}
+		if cfg.SSHOnly {
+			cfg.Capabilities = []string{api.CapabilitySSH}
+		} else {
+			cfg.Capabilities = []string{api.CapabilityK8sAdmin}
+		}
 	}
 
 	var (
@@ -111,18 +131,29 @@ func Run(ctx context.Context, cfg Config, logger *log.Logger) error {
 		lastFullSend time.Time // zero until the first heartbeat that carried the kubeconfig
 	)
 	send := func() error {
-		kubeconfig, err := provider.Kubeconfig(ctx)
-		if err != nil {
-			logger.Printf("warning: load kubeconfig: %v", err)
+		var kubeconfig string
+		if provider != nil {
+			var err error
+			kubeconfig, err = provider.Kubeconfig(ctx)
+			if err != nil {
+				logger.Printf("warning: load kubeconfig: %v", err)
+			}
 		}
-		sum := sha256.Sum256([]byte(kubeconfig))
-		hash := hex.EncodeToString(sum[:])
 		now := time.Now()
-		// Carry the kubeconfig on the first heartbeat (lastFullSend is zero),
-		// whenever it changed, and periodically even when it did not. The
-		// broker keeps the last kubeconfig it saw, but it can lose that state
-		// on restart; the periodic resend makes that recover by itself.
-		include := hash != lastHash || now.Sub(lastFullSend) >= cfg.ResendInterval
+		include := false
+		if provider != nil {
+			// Carry the kubeconfig on the first heartbeat (lastFullSend is
+			// zero), whenever it changed, and periodically even when it did
+			// not. The broker keeps the last kubeconfig it saw, but it can lose
+			// that state on restart; the periodic resend makes that recover.
+			sum := sha256.Sum256([]byte(kubeconfig))
+			hash := hex.EncodeToString(sum[:])
+			include = hash != lastHash || now.Sub(lastFullSend) >= cfg.ResendInterval
+			if include {
+				lastHash = hash
+				lastFullSend = now
+			}
+		}
 		req := api.HeartbeatRequest{
 			ClusterName:  cfg.ClusterName,
 			ClusterUID:   cfg.ClusterUID,
@@ -136,14 +167,13 @@ func Run(ctx context.Context, cfg Config, logger *log.Logger) error {
 		if include {
 			req.Kubeconfig = kubeconfig
 		}
+		if cfg.SSHOnly || len(cfg.SSHHosts) > 0 {
+			req.SSHTargets = resolveSSHHosts(cfg.ClusterName, cfg.SSHHosts, logger)
+		}
 		if err := client.Heartbeat(ctx, req); err != nil {
 			return err
 		}
-		lastHash = hash
-		if include {
-			lastFullSend = now
-		}
-		logger.Printf("heartbeat sent cluster=%s uid=%s kubeconfig=%t", cfg.ClusterName, cfg.ClusterUID, include)
+		logger.Printf("heartbeat sent cluster=%s uid=%s kubeconfig=%t ssh_targets=%d", cfg.ClusterName, cfg.ClusterUID, include, len(req.SSHTargets))
 		return nil
 	}
 

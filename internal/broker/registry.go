@@ -15,7 +15,11 @@ import (
 	"github.com/dinoallo/sagax/internal/api"
 )
 
-const stateVersion = 1
+const (
+	stateVersion = 2
+	// legacyStateVersion is accepted when loading a pre-SSH state file.
+	legacyStateVersion = 1
+)
 
 // Record is the mutable server-side state for one registered cluster.
 type Record struct {
@@ -30,8 +34,11 @@ type Record struct {
 	Summary      string            `json:"summary,omitempty"`
 	Capabilities []string          `json:"capabilities,omitempty"`
 	Kubeconfig   string            `json:"kubeconfig,omitempty"`
-	CreatedAt    time.Time         `json:"created_at"`
-	UpdatedAt    time.Time         `json:"updated_at"`
+	// SSHTargets is keyed by target name. Each target has its own last-seen
+	// time so node agents can heartbeat independently of the cluster agent.
+	SSHTargets map[string]*api.SSHTarget `json:"ssh_targets,omitempty"`
+	CreatedAt  time.Time                 `json:"created_at"`
+	UpdatedAt  time.Time                 `json:"updated_at"`
 }
 
 // Registry stores cluster records in memory and optionally mirrors them to a
@@ -110,24 +117,54 @@ func (r *Registry) Upsert(req api.HeartbeatRequest, now time.Time) (record Recor
 			Summary:      req.Summary,
 			Capabilities: copyStrings(req.Capabilities),
 			Kubeconfig:   req.Kubeconfig,
+			SSHTargets:   make(map[string]*api.SSHTarget),
 			CreatedAt:    now,
 		}
 		r.clusters[req.ClusterName] = rec
 	} else {
-		rec.APIServer = req.APIServer
-		rec.Namespace = req.Namespace
-		rec.Labels = copyLabels(req.Labels)
-		rec.Summary = req.Summary
-		rec.Capabilities = copyStrings(req.Capabilities)
+		// SSH-only node agents send the same cluster metadata but no
+		// kubeconfig. Preserve fields they omit so they cannot erase the
+		// cluster agent's record.
+		if req.APIServer != "" {
+			rec.APIServer = req.APIServer
+		}
+		if req.Namespace != "" {
+			rec.Namespace = req.Namespace
+		}
+		if len(req.Labels) > 0 {
+			rec.Labels = copyLabels(req.Labels)
+		}
+		if req.Summary != "" {
+			rec.Summary = req.Summary
+		}
+		if len(req.Capabilities) > 0 {
+			rec.Capabilities = copyStrings(req.Capabilities)
+		}
 		if req.Kubeconfig != "" {
 			rec.Kubeconfig = req.Kubeconfig
+		}
+	}
+	if len(req.SSHTargets) > 0 {
+		if rec.SSHTargets == nil {
+			rec.SSHTargets = make(map[string]*api.SSHTarget)
+		}
+		for i := range req.SSHTargets {
+			target := req.SSHTargets[i]
+			target.ClusterName = req.ClusterName
+			target.LastSeenAt = now
+			target.Status, target.StatusReason = r.statusForLocked(now, now)
+			rec.SSHTargets[target.Name] = &target
 		}
 	}
 	rec.LastSeenAt = now
 	rec.UpdatedAt = now
 	rec.Status, rec.StatusReason = r.statusForLocked(rec.LastSeenAt, now)
 	r.saveLocked(now)
-	return *rec, uidChanged
+	out := *rec
+	out.Labels = copyLabels(rec.Labels)
+	out.Capabilities = copyStrings(rec.Capabilities)
+	out.SSHTargets = copySSHTargets(rec.SSHTargets)
+	return out, uidChanged
 }
 
 // List returns a sorted discovery snapshot with statuses computed at now.
@@ -166,6 +203,7 @@ func (r *Registry) Get(name string, now time.Time) (Record, bool) {
 	out := *rec
 	out.Labels = copyLabels(rec.Labels)
 	out.Capabilities = copyStrings(rec.Capabilities)
+	out.SSHTargets = copySSHTargets(rec.SSHTargets)
 	out.Status, out.StatusReason = r.statusForLocked(rec.LastSeenAt, now)
 	return out, true
 }
@@ -198,6 +236,16 @@ func (r *Registry) Sweep(now time.Time) {
 			rec.StatusReason = reason
 			changed = true
 		}
+		// Node targets outlive the offline window briefly so operators can
+		// see the failure, then disappear.
+		retention := r.offlineAfter * 2
+		for name, target := range rec.SSHTargets {
+			if now.Sub(target.LastSeenAt) > retention {
+				r.logger.Printf("cluster=%s ssh_target=%s removed after retention", rec.ClusterName, name)
+				delete(rec.SSHTargets, name)
+				changed = true
+			}
+		}
 	}
 	if changed {
 		r.saveLocked(now)
@@ -213,6 +261,7 @@ func (r *Registry) Snapshot() []Record {
 		copyRec := *rec
 		copyRec.Labels = copyLabels(rec.Labels)
 		copyRec.Capabilities = copyStrings(rec.Capabilities)
+		copyRec.SSHTargets = copySSHTargets(rec.SSHTargets)
 		out = append(out, copyRec)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ClusterName < out[j].ClusterName })
@@ -241,12 +290,15 @@ func (r *Registry) load() error {
 	if err := json.Unmarshal(data, &st); err != nil {
 		return fmt.Errorf("parse state file %s: %w", r.stateFile, err)
 	}
-	if st.Version != stateVersion {
+	if st.Version != stateVersion && st.Version != legacyStateVersion {
 		return fmt.Errorf("unsupported state file version %d in %s", st.Version, r.stateFile)
 	}
 	for _, rec := range st.Clusters {
 		if rec == nil || rec.ClusterName == "" {
 			continue
+		}
+		if rec.SSHTargets == nil {
+			rec.SSHTargets = make(map[string]*api.SSHTarget)
 		}
 		r.clusters[rec.ClusterName] = rec
 	}
@@ -289,6 +341,66 @@ func (r *Registry) saveLocked(now time.Time) {
 		r.logger.Printf("failed to replace state: %v", err)
 		_ = os.Remove(tmp)
 	}
+}
+
+// ListSSHTargets returns a sorted discovery snapshot of every SSH target.
+// Status is computed from each target's own last-seen time.
+func (r *Registry) ListSSHTargets(now time.Time) []api.SSHTarget {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	out := make([]api.SSHTarget, 0)
+	for _, rec := range r.clusters {
+		for _, target := range rec.SSHTargets {
+			copyTarget := *target
+			copyTarget.Status, copyTarget.StatusReason = r.statusForLocked(target.LastSeenAt, now)
+			out = append(out, copyTarget)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// GetSSHTarget returns a copy of one target with status computed at now.
+func (r *Registry) GetSSHTarget(name string, now time.Time) (api.SSHTarget, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, rec := range r.clusters {
+		if target, ok := rec.SSHTargets[name]; ok {
+			out := *target
+			out.Status, out.StatusReason = r.statusForLocked(target.LastSeenAt, now)
+			return out, true
+		}
+	}
+	return api.SSHTarget{}, false
+}
+
+// HealthySSHTargets returns the sorted names of healthy SSH targets at now.
+func (r *Registry) HealthySSHTargets(now time.Time) []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	names := make([]string, 0)
+	for _, rec := range r.clusters {
+		for name, target := range rec.SSHTargets {
+			if status, _ := r.statusForLocked(target.LastSeenAt, now); status == api.StatusHealthy {
+				names = append(names, name)
+			}
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
+func copySSHTargets(in map[string]*api.SSHTarget) map[string]*api.SSHTarget {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]*api.SSHTarget, len(in))
+	for k, v := range in {
+		copyTarget := *v
+		out[k] = &copyTarget
+	}
+	return out
 }
 
 func copyLabels(in map[string]string) map[string]string {

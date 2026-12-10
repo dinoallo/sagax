@@ -178,6 +178,14 @@ container port instead.
 | `tls.ca` | string | `""` | Inline CA PEM (required without `existingSecret`) |
 | `tls.cert` | string | `""` | Inline server certificate PEM |
 | `tls.key` | string | `""` | Inline server key PEM |
+| `ssh.enabled` | bool | `false` | Enable SSH target discovery and OpenSSH user-certificate signing |
+| `ssh.userCAKeySecret` | string | `""` | Existing Secret containing the OpenSSH user CA private key |
+| `ssh.userCAKey` | string | `ssh_user_ca` | Key inside `ssh.userCAKeySecret` or the generated Secret |
+| `ssh.userCA` | string | `""` | Inline OpenSSH user CA private key PEM |
+| `ssh.certTTL` | string | `1h` | Lifetime of issued SSH user certificates |
+| `ssh.policyConfigMap` | string | `""` | Existing ConfigMap containing the SSH policy JSON |
+| `ssh.policyKey` | string | `policy.json` | Key inside the policy ConfigMap |
+| `ssh.policy` | string | `""` | Inline SSH policy JSON |
 | `insecure.enabled` | bool | `false` | INSECURE: plaintext HTTP without mTLS (testing only; ignores `tls.*`) |
 | `insecure.allowNonLoopback` | bool | `false` | Required with `insecure.enabled` because the listener binds every interface |
 | `listen` | string | `""` | Listen address; defaults to `:containerPort` |
@@ -205,6 +213,38 @@ container port instead.
 | `extraEnv` | list | `[]` | Extra container environment variables |
 | `extraVolumes` | list | `[]` | Extra pod volumes |
 | `extraVolumeMounts` | list | `[]` | Extra container volume mounts |
+
+## SSH certificate signing
+
+Set `ssh.enabled=true` and provide the OpenSSH user CA plus a deny-by-default
+policy. The CA private key must be an OpenSSH private key (for example from
+`ssh-keygen -t ed25519 -f ssh_user_ca -N ''`), and its public key must be in
+`sshd`'s `TrustedUserCAKeys` on every node.
+
+```bash
+helm upgrade --install sagax-broker deploy/helm/sagax-broker \
+  --namespace sagax-system --create-namespace \
+  --set-file tls.ca="$CERT_DIR/ca.crt" \
+  --set-file tls.cert="$CERT_DIR/broker.crt" \
+  --set-file tls.key="$CERT_DIR/broker.key" \
+  --set ssh.enabled=true \
+  --set-file ssh.userCA="$CERT_DIR/ssh_user_ca" \
+  --set-file ssh.policy=ssh-policy.json
+```
+
+The policy maps enrolled certificate subjects to target names and principals:
+
+```json
+{
+  "rules": [
+    { "subjects": ["alice"], "targets": ["a/*"], "principals": ["root"] }
+  ]
+}
+```
+
+SSH signing requires mTLS and is rejected when `insecure.enabled=true`. See
+[the deployment guide](../../docs/deployment.md#ssh-access-to-nodes) for the
+node-side `sshd` setup.
 
 ## Security notes
 

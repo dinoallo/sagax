@@ -68,11 +68,20 @@ func sessionDir(cluster string, stdout io.Writer) (string, error) {
 	return filepath.Join(os.TempDir(), fmt.Sprintf("sagax-%s-%s", sanitize(sid), sanitize(cluster))), nil
 }
 
-// sessionID derives a stable per-session identifier. SAGAX_SESSION_ID wins;
-// otherwise the terminal device, parent PID, and working directory are mixed
-// so two worktrees get independent paths even when launched by the same tool.
+// sessionID derives a stable per-session identifier. SAGAX_SESSION_ID wins.
+// Codex exports CODEX_SESSION_ID/CODEX_THREAD_ID, which stay stable across
+// tool calls even though the parent PID of each command can change; prefer
+// them over the tty/ppid heuristic. Otherwise the terminal device, parent
+// PID, and working directory are mixed so two worktrees get independent paths
+// even when launched by the same tool.
 func sessionID(stdout io.Writer) (string, error) {
 	if v := strings.TrimSpace(os.Getenv("SAGAX_SESSION_ID")); v != "" {
+		return sanitize(v), nil
+	}
+	if v := strings.TrimSpace(os.Getenv("CODEX_SESSION_ID")); v != "" {
+		return sanitize(v), nil
+	}
+	if v := strings.TrimSpace(os.Getenv("CODEX_THREAD_ID")); v != "" {
 		return sanitize(v), nil
 	}
 	cwd, err := os.Getwd()

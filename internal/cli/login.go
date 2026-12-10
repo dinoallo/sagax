@@ -37,7 +37,7 @@ func (e *localAuthError) Error() string { return e.message }
 func runLogin(ctx context.Context, opts *Options, args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("login", opts, stderr)
 	tokenFlag := fs.String("token", envString("SAGAX_ENROLL_TOKEN", ""), "one-time enrollment token (SAGAX_ENROLL_TOKEN)")
-	nameFlag := fs.String("name", envString("SAGAX_IDENTITY_NAME", ""), "identity name stored in the certificate CN (SAGAX_IDENTITY_NAME)")
+	nameFlag := fs.String("name", envString("SAGAX_IDENTITY_NAME", ""), "CSR common name when the enrollment credential has no subject (SAGAX_IDENTITY_NAME)")
 	force := fs.Bool("force", false, "generate a new private key even if one exists")
 	authMethod := fs.String("auth-method", "auto", "enrollment credential type: auto, token, or kubernetes")
 	fs.Usage = func() {

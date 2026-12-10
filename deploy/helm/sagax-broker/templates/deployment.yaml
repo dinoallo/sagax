@@ -16,6 +16,15 @@
 {{- if and .Values.enrollment.enabled .Values.insecure.enabled }}
 {{- fail "enrollment.enabled cannot be combined with insecure.enabled" }}
 {{- end }}
+{{- if and .Values.ssh.enabled .Values.insecure.enabled }}
+{{- fail "ssh.enabled cannot be combined with insecure.enabled: SSH signing requires mTLS" }}
+{{- end }}
+{{- if and .Values.ssh.enabled (not .Values.ssh.userCAKeySecret) (not .Values.ssh.userCA) }}
+{{- fail "ssh.enabled requires ssh.userCAKeySecret or ssh.userCA" }}
+{{- end }}
+{{- if and .Values.ssh.enabled (not .Values.ssh.policyConfigMap) (not .Values.ssh.policy) }}
+{{- fail "ssh.enabled requires ssh.policyConfigMap or ssh.policy" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -121,6 +130,15 @@ spec:
             - --state-file
             - /state/state.json
             {{- end }}
+            {{- if .Values.ssh.enabled }}
+            - --ssh
+            - --ssh-user-ca-key
+            - /etc/sagax/ssh/user_ca
+            - --ssh-cert-ttl
+            - {{ .Values.ssh.certTTL | quote }}
+            - --ssh-policy-file
+            - /etc/sagax/ssh/{{ .Values.ssh.policyKey }}
+            {{- end }}
             - --stale-after
             - {{ .Values.status.staleAfter | quote }}
             - --offline-after
@@ -153,6 +171,11 @@ spec:
             {{- if .Values.enrollment.tokenSecret }}
             - name: enroll
               mountPath: /etc/sagax/enroll
+              readOnly: true
+            {{- end }}
+            {{- if .Values.ssh.enabled }}
+            - name: ssh-ca
+              mountPath: /etc/sagax/ssh
               readOnly: true
             {{- end }}
             {{- with .Values.extraVolumeMounts }}
@@ -211,6 +234,22 @@ spec:
             items:
               - key: {{ .Values.enrollment.tokenKey }}
                 path: {{ .Values.enrollment.tokenKey }}
+        {{- end }}
+        {{- if .Values.ssh.enabled }}
+        - name: ssh-ca
+          projected:
+            defaultMode: 0400
+            sources:
+              - secret:
+                  name: {{ include "sagax-broker.sshCASecretName" . }}
+                  items:
+                    - key: {{ .Values.ssh.userCAKey }}
+                      path: user_ca
+              - configMap:
+                  name: {{ include "sagax-broker.sshPolicyConfigMapName" . }}
+                  items:
+                    - key: {{ .Values.ssh.policyKey }}
+                      path: {{ .Values.ssh.policyKey }}
         {{- end }}
         {{- with .Values.extraVolumes }}
         {{- toYaml . | nindent 8 }}

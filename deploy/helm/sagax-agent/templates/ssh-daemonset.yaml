@@ -1,0 +1,142 @@
+{{- if .Values.ssh.enabled }}
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ include "sagax-agent.fullname" . }}-ssh
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "sagax-agent.labels" . | nindent 4 }}
+    app.kubernetes.io/component: ssh
+spec:
+  selector:
+    matchLabels:
+      {{- include "sagax-agent.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: ssh
+  template:
+    metadata:
+      labels:
+        {{- include "sagax-agent.labels" . | nindent 8 }}
+        app.kubernetes.io/component: ssh
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "sagax-agent.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- with (default .Values.nodeSelector .Values.ssh.nodeSelector) }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with (default .Values.tolerations .Values.ssh.tolerations) }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with (default .Values.affinity .Values.ssh.affinity) }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      containers:
+        - name: sagax-agent
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --ssh-only
+            - --capabilities
+            - ssh
+            - --interval
+            - {{ .Values.heartbeat.interval | quote }}
+            - --timeout
+            - {{ .Values.broker.timeout | quote }}
+            {{- with .Values.extraArgs }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          env:
+            - name: BROKER_URL
+              value: {{ .Values.broker.url | quote }}
+            - name: CLUSTER_NAME
+              value: {{ .Values.cluster.name | quote }}
+            - name: CLUSTER_UID
+              value: {{ .Values.cluster.uid | quote }}
+            - name: DEFAULT_NAMESPACE
+              value: {{ .Values.cluster.namespace | quote }}
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: STATUS_HOST_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+            - name: SSH_HOST_KEY_FILE
+              value: /etc/sagax/ssh/host_key.pub
+            - name: SSH_PORT
+              value: {{ .Values.ssh.port | quote }}
+            - name: SSH_USERS
+              value: {{ join "," .Values.ssh.users | quote }}
+            {{- with .Values.broker.serverName }}
+            - name: TLS_SERVER_NAME
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if .Values.broker.insecure }}
+            - name: INSECURE
+              value: "true"
+            {{- else }}
+            - name: CA_FILE
+              value: /etc/sagax/tls/ca.crt
+            - name: CERT_FILE
+              value: /etc/sagax/tls/tls.crt
+            - name: KEY_FILE
+              value: /etc/sagax/tls/tls.key
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          volumeMounts:
+            {{- if not .Values.broker.insecure }}
+            - name: tls
+              mountPath: /etc/sagax/tls
+              readOnly: true
+            {{- end }}
+            - name: ssh-host-key
+              mountPath: /etc/sagax/ssh/host_key.pub
+              readOnly: true
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+      volumes:
+        {{- if not .Values.broker.insecure }}
+        - name: tls
+          secret:
+            secretName: {{ include "sagax-agent.tlsSecretName" . }}
+            defaultMode: 0440
+            items:
+              - key: ca.crt
+                path: ca.crt
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key
+        {{- end }}
+        - name: ssh-host-key
+          hostPath:
+            path: {{ .Values.ssh.hostPath | quote }}
+            type: File
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+{{- end }}

@@ -56,7 +56,7 @@ keyUsage=critical,digitalSignature
 extendedKeyUsage=clientAuth
 EOF
 openssl ecparam -name prime256v1 -genkey -noout -out agent.key
-openssl req -new -key agent.key -out agent.csr -subj "/CN=sagax-agent"
+openssl req -new -key agent.key -out agent.csr -subj "/CN=sagax-agent/OU=agent"
 openssl x509 -req -days "$DAYS" -sha256 \
   -in agent.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
   -out agent.crt -extfile agent.ext
@@ -68,9 +68,22 @@ openssl x509 -req -days "$DAYS" -sha256 \
   -in cli.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
   -out cli.crt -extfile agent.ext
 
+# OpenSSH user CA. The private key is mounted into sagaxd; the public key is
+# installed in sshd TrustedUserCAKeys on every SSH target.
+if command -v ssh-keygen >/dev/null 2>&1; then
+  if [[ ! -f ssh_user_ca ]]; then
+    ssh-keygen -t ed25519 -f ssh_user_ca -N '' -C sagax-ssh-ca >/dev/null
+  fi
+  chmod 600 ssh_user_ca
+  chmod 644 ssh_user_ca.pub
+fi
+
 chmod 600 ca.key broker.key agent.key cli.key
 chmod 644 ca.crt broker.crt agent.crt cli.crt
 rm -f broker.csr agent.csr cli.csr broker.ext agent.ext ca.srl
 
 echo "Generated:"
 ls -l ca.crt broker.crt agent.crt cli.crt ca.key broker.key agent.key cli.key
+if [[ -f ssh_user_ca.pub ]]; then
+  ls -l ssh_user_ca ssh_user_ca.pub
+fi

@@ -115,6 +115,24 @@ tls:
   cert: ""
   key: ""
 
+# SSH target reporting. When enabled, a DaemonSet runs the agent in
+# --ssh-only mode on every node and reports that node's SSH host key, port,
+# and allowed login users. The broker's SSH policy decides which users may
+# obtain certificates.
+ssh:
+  enabled: false
+  # Node file containing the SSH host public key.
+  hostPath: /etc/ssh/ssh_host_ed25519_key.pub
+  # Login users offered for the node certificate.
+  users:
+    - root
+  port: 22
+  # Optional scheduling overrides for the SSH DaemonSet. Empty values fall
+  # back to the chart-wide nodeSelector, tolerations, and affinity.
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
 heartbeat:
   interval: 15s
 

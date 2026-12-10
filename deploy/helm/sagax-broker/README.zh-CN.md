@@ -112,6 +112,14 @@ Chart 使用针对容器端口的 `tcpSocket` 探针。
 | `tls.ca` | string | `""` | 内联 CA PEM（未设置 `existingSecret` 时必填） |
 | `tls.cert` | string | `""` | 内联服务端证书 PEM |
 | `tls.key` | string | `""` | 内联服务端私钥 PEM |
+| `ssh.enabled` | bool | `false` | 启用 SSH 目标发现和 OpenSSH 用户证书签名 |
+| `ssh.userCAKeySecret` | string | `""` | 包含 OpenSSH 用户 CA 私钥的已有 Secret |
+| `ssh.userCAKey` | string | `ssh_user_ca` | `ssh.userCAKeySecret` 或生成的 Secret 中的 key |
+| `ssh.userCA` | string | `""` | 内联 OpenSSH 用户 CA 私钥 PEM |
+| `ssh.certTTL` | string | `1h` | 签发的 SSH 用户证书有效期 |
+| `ssh.policyConfigMap` | string | `""` | 包含 SSH 策略 JSON 的已有 ConfigMap |
+| `ssh.policyKey` | string | `policy.json` | 策略 ConfigMap 中的 key |
+| `ssh.policy` | string | `""` | 内联 SSH 策略 JSON |
 | `insecure.enabled` | bool | `false` | 明文 HTTP，不使用 mTLS（仅用于测试；忽略 `tls.*`） |
 | `insecure.allowNonLoopback` | bool | `false` | 监听绑定所有网卡，开启 `insecure.enabled` 时必须同时设置 |
 | `listen` | string | `""` | 监听地址；默认为 `:containerPort` |
@@ -139,6 +147,36 @@ Chart 使用针对容器端口的 `tcpSocket` 探针。
 | `extraEnv` | list | `[]` | 额外容器环境变量 |
 | `extraVolumes` | list | `[]` | 额外 Pod 卷 |
 | `extraVolumeMounts` | list | `[]` | 额外容器挂载 |
+
+## SSH 证书签名
+
+设置 `ssh.enabled=true`，并提供 OpenSSH 用户 CA 和默认拒绝的策略。CA 私钥必须是
+OpenSSH 私钥（例如 `ssh-keygen -t ed25519 -f ssh_user_ca -N ''`），其公钥必须
+放在每个节点的 `sshd` `TrustedUserCAKeys` 中。
+
+```bash
+helm upgrade --install sagax-broker deploy/helm/sagax-broker \
+  --namespace sagax-system --create-namespace \
+  --set-file tls.ca="$CERT_DIR/ca.crt" \
+  --set-file tls.cert="$CERT_DIR/broker.crt" \
+  --set-file tls.key="$CERT_DIR/broker.key" \
+  --set ssh.enabled=true \
+  --set-file ssh.userCA="$CERT_DIR/ssh_user_ca" \
+  --set-file ssh.policy=ssh-policy.json
+```
+
+策略把已登录证书的 subject 映射到目标名和 principal：
+
+```json
+{
+  "rules": [
+    { "subjects": ["alice"], "targets": ["a/*"], "principals": ["root"] }
+  ]
+}
+```
+
+SSH 签名要求 mTLS，`insecure.enabled=true` 时会被拒绝。节点侧 `sshd` 配置见
+[部署指南](../../docs/deployment.zh-CN.md#节点-ssh-访问)。
 
 ## 安全说明
 

@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -51,6 +52,8 @@ func run() int {
 		summary            = flag.String("summary", envString("SUMMARY", ""), "cluster summary")
 		capabilities       = flag.String("capabilities", envString("CAPABILITIES", "k8s-admin"), "comma-separated capabilities")
 		once               = flag.Bool("once", false, "send one heartbeat and exit")
+		sshOnly            = flag.Bool("ssh-only", envBool("SSH_ONLY", false), "report SSH targets without loading or minting a kubeconfig")
+		sshHostsValue      = flag.String("ssh-hosts", envString("SSH_HOSTS", ""), "SSH targets as a JSON array or a path to a JSON file")
 		showVersion        = flag.Bool("version", false, "print version and exit")
 		tokenServiceAcct   = flag.String("token-service-account", envString("TOKEN_SERVICE_ACCOUNT", agent.DefaultTokenServiceAccount), "service account to mint tokens for (tokenrequest mode)")
 		tokenNamespace     = flag.String("token-namespace", envString("TOKEN_NAMESPACE", ""), "namespace of the token service account (defaults to the pod namespace)")
@@ -71,6 +74,15 @@ func run() int {
 	if err != nil {
 		logger.Printf("invalid labels: %v", err)
 		return 2
+	}
+	sshHosts, err := agent.ParseSSHHosts(*sshHostsValue)
+	if err != nil {
+		logger.Printf("invalid SSH hosts: %v", err)
+		return 2
+	}
+	capabilitiesValue := *capabilities
+	if *sshOnly && strings.TrimSpace(capabilitiesValue) == "k8s-admin" {
+		capabilitiesValue = "ssh"
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -108,8 +120,10 @@ func run() int {
 		Timeout:        *timeout,
 		Labels:         labels,
 		Summary:        *summary,
-		Capabilities:   agent.ParseCapabilities(*capabilities),
+		Capabilities:   agent.ParseCapabilities(capabilitiesValue),
 		Once:           *once,
+		SSHOnly:        *sshOnly,
+		SSHHosts:       sshHosts,
 	}, logger); err != nil {
 		logger.Printf("agent stopped: %v", err)
 		return 1

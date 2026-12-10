@@ -32,9 +32,9 @@ The local `sagax` CLI discovers healthy clusters and materializes a
 
 | Binary | Package | Purpose |
 |--------|---------|---------|
-| `sagaxd` | `cmd/sagaxd` | mTLS broker: heartbeat ingestion, cluster registry, status sweeper, credential distribution |
-| `sagax-agent` | `cmd/sagax-agent` | Cluster-side reporter: reads a pre-provisioned kubeconfig or mints a short-lived service account token, and sends heartbeats every 15s |
-| `sagax` | `cmd/sagax` | AI-friendly CLI: discovery, session-isolated `KUBECONFIG`, `exec`, embedded skill/rules |
+| `sagaxd` | `cmd/sagaxd` | mTLS broker: heartbeat ingestion, cluster/SSH registries, status sweeper, credential distribution, SSH certificate signing |
+| `sagax-agent` | `cmd/sagax-agent` | Cluster-side reporter: reads a pre-provisioned kubeconfig or mints a short-lived service account token, sends heartbeats every 15s, and can report node SSH targets |
+| `sagax` | `cmd/sagax` | AI-friendly CLI: discovery, session-isolated `KUBECONFIG` and SSH config, `exec`/`ssh`, embedded skill/rules |
 
 ## Features
 
@@ -55,10 +55,16 @@ The local `sagax` CLI discovers healthy clusters and materializes a
 - **Session isolation**: every CLI session gets its own directory
   `/tmp/sagax-<session>-<cluster>/` with mode `0700` and a `0600` kubeconfig.
   `~/.kube/config` is never touched.
+- **SSH node access**: a DaemonSet agent reports each node's SSH host key,
+  port, and login users; the broker signs short-lived OpenSSH user
+  certificates, and the CLI keeps a per-session key pair under
+  `/tmp/sagax-<session>-ssh-<target>/`. `~/.ssh/config` and
+  `~/.ssh/known_hosts` are never touched.
 - **Cluster rebuild handling**: a new `cluster_uid` under the same
   `cluster_name` replaces the old record and credentials.
 - **Actionable errors**: stale/offline and not-found responses include the
-  current `healthy_clusters`, so an AI can switch or ask without retrying.
+  current `healthy_clusters` (or `healthy_targets` for SSH), so an AI can
+  switch or ask without retrying.
 - **Codex integration**: `sagax skill install` and `sagax instructions` embed
   the usage contract and Kubernetes discovery rules.
 
@@ -116,6 +122,21 @@ sagax exec a -- kubectl get nodes                 # one command
 export KUBECONFIG="$(sagax use a --print-path)"   # several commands
 kubectl get pods -A
 ```
+
+When the cluster also reports SSH targets (see
+[SSH access to nodes](docs/deployment.md#ssh-access-to-nodes)), the same
+identity works for node access:
+
+```bash
+sagax ssh ls --json                              # list node SSH targets
+sagax ssh a/node-1 --user root -- hostname       # one command
+export SAGAX_SSH_CONFIG="$(sagax ssh use a/node-1 --user root)"
+ssh -F "$SAGAX_SSH_CONFIG" a/node-1               # several commands
+```
+
+Pass `--mux` to reuse one authenticated connection for several short commands
+(off by default; the idle master lives at most 5 minutes, during which
+certificate expiry does not apply).
 
 If the operator hands out certificate files (`ca.crt`, `cli.crt`, `cli.key`)
 instead of a token, point `~/.config/sagax/config.json` at them; see
@@ -198,7 +219,8 @@ internal/api/        shared JSON contracts
 internal/broker/     registry, status machine, mTLS HTTP server, enrollment endpoint
 internal/agent/      heartbeat reporter, kubeconfig rewriting, TokenRequest minting
 internal/client/     shared mTLS HTTP/2 client
-internal/cli/        CLI, session isolation, login/logout, skill/instructions writers
+internal/sshca/      OpenSSH user-certificate signing and SSH policy
+internal/cli/        CLI, session isolation, login/logout, SSH, skill/instructions writers
 internal/identity/   enrollment tokens, TokenReview, CSR validation, certificate issuance
 internal/testutil/   test certificate generation
 deploy/certs/        certificate generation script

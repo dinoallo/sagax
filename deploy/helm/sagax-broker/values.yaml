@@ -122,6 +122,31 @@ persistence:
   annotations: {}
   selector: {}
 
+# SSH user certificate signing. When enabled, the sagax CLI can list SSH
+# targets reported by node agents and obtain short-lived OpenSSH user
+# certificates. This requires mTLS; it cannot be combined with insecure.
+#
+# The CA private key is an OpenSSH private key (for example generated with
+# ssh-keygen -t ed25519 -f ssh_user_ca -N ''). Its public key must be in
+# sshd's TrustedUserCAKeys on every SSH target.
+ssh:
+  enabled: false
+  # Name of a Secret containing the OpenSSH user CA private key. The key
+  # inside the Secret is ssh.userCAKey.
+  userCAKeySecret: ""
+  userCAKey: ssh_user_ca
+  # Inline OpenSSH private key PEM. Ignored when userCAKeySecret is set.
+  userCA: ""
+  # Lifetime of issued SSH user certificates.
+  certTTL: 1h
+  # Name of a ConfigMap containing the SSH policy JSON.
+  policyConfigMap: ""
+  policyKey: policy.json
+  # Inline SSH policy JSON. Ignored when policyConfigMap is set. The policy
+  # maps enrolled certificate subjects to targets and principals; it is deny
+  # by default.
+  policy: ""
+
 status:
   staleAfter: 60s
   offlineAfter: 300s

@@ -162,6 +162,29 @@ helm-test:
 	@! $(HELM) template sagax-broker deploy/helm/sagax-broker \
 	  --set insecure.allowNonLoopback=true \
 	  --set tls.ca=dummy --set tls.cert=dummy --set tls.key=dummy > /dev/null 2>&1
+	@printf '%s' '{"rules":[{"subjects":["alice"],"targets":["*"],"principals":["root"]}]}' > /tmp/sagax-ssh-policy.json
+	$(HELM) template sagax-broker deploy/helm/sagax-broker \
+	  --set tls.ca=dummy --set tls.cert=dummy --set tls.key=dummy \
+	  --set ssh.enabled=true --set ssh.userCA=dummy \
+	  --set-file ssh.policy=/tmp/sagax-ssh-policy.json \
+	  > $(BROKER_RENDER)
+	@grep -q -- '--ssh' $(BROKER_RENDER)
+	@grep -q 'user_ca' $(BROKER_RENDER)
+	@grep -q 'kind: Secret' $(BROKER_RENDER)
+	@grep -q 'kind: ConfigMap' $(BROKER_RENDER)
+	@! $(HELM) template sagax-broker deploy/helm/sagax-broker \
+	  --set tls.ca=dummy --set tls.cert=dummy --set tls.key=dummy \
+	  --set ssh.enabled=true > /dev/null 2>&1
+	$(HELM) template sagax-agent deploy/helm/sagax-agent \
+	  --set broker.url=https://broker.example.com:8443 \
+	  --set cluster.name=a --set cluster.uid=uid-a \
+	  --set cluster.apiServer=https://192.0.2.10:6443 \
+	  --set tls.ca=dummy --set tls.cert=dummy --set tls.key=dummy \
+	  --set ssh.enabled=true > $(AGENT_RENDER)
+	@grep -q 'kind: DaemonSet' $(AGENT_RENDER)
+	@grep -q -- '--ssh-only' $(AGENT_RENDER)
+	@grep -q 'ssh_host_ed25519_key.pub' $(AGENT_RENDER)
+	@grep -q 'mountPath: /etc/sagax/ssh/host_key.pub' $(AGENT_RENDER)
 	@! $(HELM) template sagax-agent deploy/helm/sagax-agent \
 	  --set broker.url=http://broker.example.com:8443 \
 	  --set cluster.name=a --set cluster.uid=uid-a \

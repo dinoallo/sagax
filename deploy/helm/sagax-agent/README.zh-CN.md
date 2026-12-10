@@ -136,6 +136,13 @@ Secret 已经存在，请使用 `tls.existingSecret`，避免 Helm 尝试接管�
 | `tls.cert` | string | `""` | 内联 Agent 客户端证书 PEM |
 | `tls.key` | string | `""` | 内联 Agent 客户端私钥 PEM |
 | `heartbeat.interval` | string | `15s` | 心跳间隔 |
+| `ssh.enabled` | bool | `false` | 额外渲染一个上报节点 SSH 目标的 DaemonSet |
+| `ssh.hostPath` | string | `/etc/ssh/ssh_host_ed25519_key.pub` | 只读挂载的节点 host 公钥文件 |
+| `ssh.users` | list | `[root]` | 节点证书允许的登录用户 |
+| `ssh.port` | int | `22` | SSH 端口 |
+| `ssh.nodeSelector` | map | `{}` | DaemonSet 的 node selector；为空时回退到 `nodeSelector` |
+| `ssh.tolerations` | list | `[]` | DaemonSet 的 tolerations；为空时回退到 `tolerations` |
+| `ssh.affinity` | map | `{}` | DaemonSet 的 affinity；为空时回退到 `affinity` |
 | `resources` | map | `10m/16Mi` requests | 容器资源 |
 | `nodeSelector` | map | `{}` | Pod 节点选择器 |
 | `tolerations` | list | `[]` | Pod 容忍 |
@@ -146,6 +153,17 @@ Secret 已经存在，请使用 `tls.existingSecret`，避免 Helm 尝试接管�
 | `extraEnv` | list | `[]` | 额外容器环境变量 |
 | `extraVolumes` | list | `[]` | 额外 Pod 卷 |
 | `extraVolumeMounts` | list | `[]` | 额外容器挂载 |
+
+## SSH 目标上报
+
+设置 `ssh.enabled=true` 会额外渲染一个 DaemonSet，在每个节点上运行
+`sagax-agent --ssh-only`。它只读挂载节点 host key，上报 `spec.nodeName`、
+`status.hostIP`、配置的端口和登录用户，不挂载 ServiceAccount token，也不签发
+kubeconfig。Broker 必须开启 SSH 签名，节点 `sshd` 必须信任 Broker 的 SSH 用户 CA。
+
+```bash
+--set ssh.enabled=true --set ssh.users[0]=root
+```
 
 ## 安全说明
 

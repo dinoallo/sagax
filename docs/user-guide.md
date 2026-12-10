@@ -59,6 +59,11 @@ its lifetime, using the certificate itself and no token. `sagax logout`
 deletes the stored identity; `sagax login` without a token only verifies an
 existing one.
 
+The issued common name comes from the enrollment credential, not from the
+CSR: the token's `--subject` with a token file, or the ServiceAccount username
+with TokenReview. `--name` / `SAGAX_IDENTITY_NAME` only affects the CSR when
+the credential does not specify a subject; renewal cannot change the CN.
+
 **Static certificates (break-glass).** If the operator hands out `ca.crt`,
 `cli.crt` and `cli.key` instead, point `~/.config/sagax/config.json` at them
 (`ca_file`, `cert_file`, `key_file`) or export `SAGAX_CA_FILE`,
@@ -93,6 +98,60 @@ another cluster. Exit code `4` means this machine has no usable client
 identity: ask the operator for an enrollment token and run `sagax login`
 instead of retrying (see [Exit codes](#exit-codes)).
 
+## SSH into a node
+
+If the operator enabled SSH target reporting, the same identity can reach the
+Kubernetes nodes over SSH. The CLI never writes `~/.ssh/config` or
+`~/.ssh/known_hosts`; it generates a per-session ed25519 key under
+`/tmp/sagax-<session>-ssh-<target>/` and asks the broker to sign only the
+public key with a short-lived OpenSSH user certificate.
+
+```bash
+# Discover node targets and their live status.
+sagax ssh ls --json
+
+# Run one command on a node.
+sagax ssh a/node-1 --user root -- hostname
+
+# Keep the same isolated SSH config for several commands in one shell.
+export SAGAX_SSH_CONFIG="$(sagax ssh use a/node-1 --user root)"
+ssh -F "$SAGAX_SSH_CONFIG" a/node-1
+```
+
+### Connection multiplexing (opt-in)
+
+By default every `sagax ssh` invocation opens a new SSH connection. When you
+run several short commands against the same target, pass `--mux` to let
+OpenSSH reuse one authenticated connection:
+
+```bash
+sagax ssh a/node-1 --user root --mux -- systemctl status kubelet
+```
+
+Multiplexing is **off by default** and is chosen per invocation. An idle
+master stays alive for `--mux-persist` (default `60s`, maximum `5m`); while it
+is alive, the short-lived certificate's expiry does not affect new channels
+over that master. The generated config sets `ServerAliveInterval 15` and
+`ServerAliveCountMax 3`, so a master whose network path disappears exits
+within about 45 seconds, and `sagax ssh` removes a stale control socket before
+connecting. Use `--mux` only for repeated short commands on the same target;
+leave it off for one-off commands, sensitive targets, and long-lived sessions.
+`--force` also exits an existing mux master so the new certificate is used.
+
+`sagax ssh ls` returns the same `healthy` / `stale` / `offline` states as
+cluster discovery. `sagax ssh` exits with code `3` when the target is
+unavailable or has no host key, and with code `5` when the broker's SSH policy
+denies the requested target or principal; in that case ask an operator for
+access instead of retrying. The target must offer the requested login user
+(for example `root`), and the broker policy must allow your certificate
+subject for that target and principal.
+
+The SSH config pins the host key reported by the node agent
+(`StrictHostKeyChecking yes`, `UserKnownHostsFile` inside the session
+directory), uses `IdentitiesOnly yes`, and disables password and keyboard-
+interactive authentication. The private key and certificate are mode `0600`
+and never leave the machine.
+
 ## CLI contract
 
 Standard output is machine-readable. Human diagnostics go to stderr.
@@ -106,6 +165,9 @@ Standard output is machine-readable. Human diagnostics go to stderr.
 | `sagax discover [--json]` | Alias for `ls` |
 | `sagax use <cluster> [--print-path]` | Validates `healthy`, writes `/tmp/sagax-<session>-<cluster>/kubeconfig` (`0600`), prints the path |
 | `sagax exec <cluster> -- <cmd...>` | Health check, temporary kubeconfig, `KUBECONFIG` injection, child exit-code passthrough |
+| `sagax ssh ls [--json]` | `GET /v1/ssh/targets`; non-TTY defaults to compact JSON |
+| `sagax ssh use <target> [--user USER] [--mux]` | Health check, session key + short-lived certificate, writes `/tmp/sagax-<session>-ssh-<target>/config`, prints the path |
+| `sagax ssh <target> [--user USER] [--mux] [-- <cmd...>]` | Same as `ssh use`, then runs `ssh -F <config> <target>`; child exit-code passthrough |
 | `sagax skill install [--scope user\|project]` | Writes embedded `SKILL.md` |
 | `sagax skill print` | Prints embedded `SKILL.md` |
 | `sagax instructions [--scope user\|project] [--write]` | Prints or writes the embedded `AGENTS.md` contract |
@@ -163,7 +225,7 @@ container) will not; point `SAGAX_CONFIG_FILE` at a path it can read instead.
 | `SAGAX_INSECURE` | Allow a plaintext `http://` broker without client certificates (testing only) |
 | `SAGAX_ENROLL_TOKEN` | One-time enrollment token read by `sagax login` (keeps the token out of argv) |
 | `SAGAX_IDENTITY_DIR` | Directory for the enrolled client identity (default `~/.config/sagax/identity`) |
-| `SAGAX_IDENTITY_NAME` | Certificate common name used by `sagax login` (default `user@hostname`) |
+| `SAGAX_IDENTITY_NAME` | CSR common name for `sagax login` when the credential has no subject (default `user@hostname`); token/TokenReview subject wins |
 | `SAGAX_TOKEN_TTL` | Default lifetime for `sagax token new` (operator only; default `24h`) |
 | `SAGAX_BROKER_URL` | Broker base URL (`https://...`) |
 | `SAGAX_CA_FILE` | CA bundle |
@@ -173,6 +235,9 @@ container) will not; point `SAGAX_CONFIG_FILE` at a path it can read instead.
 | `SAGAX_TIMEOUT` | Request timeout (default `10s`) |
 | `SAGAX_SESSION_ID` | Optional explicit session identifier |
 | `SAGAX_CACHE_TTL` | Reuse window for an unchanged session kubeconfig (default `5m`) |
+| `SAGAX_SSH_CONFIG` | Convenience shell variable for `ssh -F`; set it from `sagax ssh use`, not read by the CLI |
+| `SAGAX_SSH_MUX` | Default for `--mux` (opt-in; set to `true` to enable it by default) |
+| `SAGAX_SSH_MUX_PERSIST` | Default idle lifetime of the mux master (default `60s`, max `5m`) |
 
 ```bash
 export SAGAX_BROKER_URL=https://192.168.128.103:8443
@@ -183,9 +248,12 @@ export SAGAX_KEY_FILE=~/.sagax/cli.key
 sagax ls --json   # compact JSON in a pipe, human table in a TTY
 ```
 
-If `SAGAX_SESSION_ID` is not set, the CLI derives a stable identifier from the
-terminal device, parent PID, and working directory. Two worktrees therefore
-get independent paths even when launched by the same tool.
+If `SAGAX_SESSION_ID` is not set, the CLI uses `CODEX_SESSION_ID` (or
+`CODEX_THREAD_ID`) when running under Codex, so the session directory, the
+certificate cache, and SSH mux reuse stay stable across tool calls. Outside
+Codex it derives a stable identifier from the terminal device, parent PID, and
+working directory; two worktrees therefore get independent paths even when
+launched by the same tool.
 
 ### Exit codes
 
@@ -197,17 +265,19 @@ get independent paths even when launched by the same tool.
 | `3` | Target cluster unavailable (`stale` / `offline`, HTTP 409) | Circuit-break; do not retry; report `last_seen_at` and `healthy_clusters` |
 | `3` | Credentials not reported yet (`credentials_unavailable`, HTTP 409) | The cluster is healthy; the agent re-sends the kubeconfig within its resend interval, so retry later or restart that cluster's agent |
 | `4` | Not authenticated (no identity, expired certificate, or HTTP 401) | Ask the operator for an enrollment token and run `sagax login`; do not retry |
+| `5` | SSH forbidden (authenticated, but the broker policy denied the target or principal) | Ask an operator to grant access in the SSH policy; do not retry |
 
-`sagax exec` passes the child's exit code through unchanged. A missing or
-expired client identity is reported on stderr together with a ready-to-run
-`sagax login` command.
+`sagax exec` and `sagax ssh` pass the child's exit code through unchanged. A
+missing or expired client identity is reported on stderr together with a
+ready-to-run `sagax login` command.
 
 ## Codex skill and rules
 
 The CLI embeds a skill and an `AGENTS.md` contract that teach Codex the
-workflow above: discover first, only use `healthy` clusters, stop on exit code
-`3` (cluster unavailable) and `4` (no client identity: ask for an enrollment
-token, never retry), and never touch `~/.kube/config`.
+workflow above: discover first, only use `healthy` clusters and SSH targets,
+stop on exit code `3` (unavailable), `4` (no client identity: ask for an
+enrollment token, never retry), and `5` (SSH policy denial), and never touch
+`~/.kube/config`, `~/.ssh/config`, or `~/.ssh/known_hosts`.
 
 ```bash
 sagax skill print                           # show the embedded SKILL.md
@@ -242,11 +312,16 @@ the version that matches the CLI.
 
 ## Session isolation
 
-- Without `SAGAX_SESSION_ID`, the CLI derives a stable identifier from the
-  terminal device, parent PID, and working directory, so two worktrees get
-  independent files even when they are launched by the same tool.
+- Without `SAGAX_SESSION_ID`, the CLI uses `CODEX_SESSION_ID` (or
+  `CODEX_THREAD_ID`) under Codex, so cache and mux reuse stay stable across
+  tool calls. Outside Codex it derives a stable identifier from the terminal
+  device, parent PID, and working directory, so two worktrees get independent
+  files even when they are launched by the same tool.
 - The kubeconfig lives at `/tmp/sagax-<session>-<cluster>/kubeconfig`
   (directory `0700`, file `0600`). `~/.kube/config` is never read or written.
+- SSH session files live at `/tmp/sagax-<session>-ssh-<target>/` (directory
+  `0700`, files `0600`). `~/.ssh/config` and `~/.ssh/known_hosts` are never
+  read or written.
 - `SAGAX_CACHE_TTL` (default `5m`) keeps an unchanged session kubeconfig file
   in place instead of rewriting it on every `sagax use`; the broker is still
   asked for the cluster status each time.

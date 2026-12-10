@@ -148,6 +148,33 @@ func enrollClient(t *testing.T, baseURL string, bundle *testutil.Bundle, certFil
 	return c
 }
 
+func TestEnrollUsesTokenSubjectInsteadOfCSR(t *testing.T) {
+	f := startEnrollServer(t, nil)
+	defer f.shutdown()
+
+	// The CSR asks for a different common name; the token's subject must win.
+	csr, _ := makeCSR(t, "mallory")
+	client := enrollClient(t, f.baseURL, f.bundle, "", "")
+	resp, err := client.Enroll(context.Background(), brokerclient.EnrollOptions{CSRPEM: csr, Token: f.token.String(), Method: "token"})
+	if err != nil {
+		t.Fatalf("enroll: %v", err)
+	}
+	if resp.Subject != "alice" {
+		t.Fatalf("issued subject %q, want token subject alice", resp.Subject)
+	}
+	block, _ := pem.Decode([]byte(resp.CertificatePEM))
+	if block == nil {
+		t.Fatal("issued certificate is empty")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cert.Subject.CommonName != "alice" {
+		t.Fatalf("issued CN %q, want token subject alice", cert.Subject.CommonName)
+	}
+}
+
 func TestEnrollWithTokenAndRenew(t *testing.T) {
 	f := startEnrollServer(t, nil)
 	defer f.shutdown()

@@ -78,7 +78,7 @@ func TestSkillAndInstructionsCommands(t *testing.T) {
 	if code := Run(context.Background(), []string{"skill", "print"}, &stdout, &stderr); code != ExitSuccess {
 		t.Fatalf("skill print exit %d: %s", code, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "Sagax Kubernetes Environment Skill") {
+	if !strings.Contains(stdout.String(), "Sagax Kubernetes and SSH Environment Skill") {
 		t.Fatalf("skill print did not include skill content")
 	}
 
@@ -297,5 +297,38 @@ func TestExitCodeMapping(t *testing.T) {
 	}
 	if got := exitCodeFor(io.EOF); got != ExitGeneral {
 		t.Fatalf("network exit = %d", got)
+	}
+}
+
+func TestSessionIDFallsBackToCodexSession(t *testing.T) {
+	t.Setenv("SAGAX_SESSION_ID", "")
+	t.Setenv("CODEX_SESSION_ID", "codex-thread-1")
+	t.Setenv("CODEX_THREAD_ID", "codex-thread-ignored")
+	sid, err := sessionID(io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sid != "codex-thread-1" {
+		t.Fatalf("session id %q, want codex-thread-1", sid)
+	}
+
+	t.Setenv("CODEX_SESSION_ID", "")
+	t.Setenv("CODEX_THREAD_ID", "codex-thread-2")
+	sid, err = sessionID(io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sid != "codex-thread-2" {
+		t.Fatalf("session id %q, want codex-thread-2", sid)
+	}
+
+	t.Setenv("SAGAX_SESSION_ID", "explicit")
+	t.Setenv("CODEX_SESSION_ID", "codex-thread-3")
+	sid, err = sessionID(io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sid != "explicit" {
+		t.Fatalf("session id %q, want explicit", sid)
 	}
 }

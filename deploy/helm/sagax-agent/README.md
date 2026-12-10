@@ -142,6 +142,13 @@ clear: never enable it outside an isolated test environment. An `https://`
 | `tls.cert` | string | `""` | Inline agent client certificate PEM |
 | `tls.key` | string | `""` | Inline agent client key PEM |
 | `heartbeat.interval` | string | `15s` | Heartbeat interval |
+| `ssh.enabled` | bool | `false` | Also render a DaemonSet that reports node SSH targets |
+| `ssh.hostPath` | string | `/etc/ssh/ssh_host_ed25519_key.pub` | Node host public key file mounted read-only |
+| `ssh.users` | list | `[root]` | Login users offered for the node certificate |
+| `ssh.port` | int | `22` | SSH port |
+| `ssh.nodeSelector` | map | `{}` | Optional DaemonSet node selector; falls back to `nodeSelector` |
+| `ssh.tolerations` | list | `[]` | Optional DaemonSet tolerations; falls back to `tolerations` |
+| `ssh.affinity` | map | `{}` | Optional DaemonSet affinity; falls back to `affinity` |
 | `resources` | map | `10m/16Mi` requests | Container resources |
 | `nodeSelector` | map | `{}` | Pod node selector |
 | `tolerations` | list | `[]` | Pod tolerations |
@@ -152,6 +159,18 @@ clear: never enable it outside an isolated test environment. An `https://`
 | `extraEnv` | list | `[]` | Extra container environment variables |
 | `extraVolumes` | list | `[]` | Extra pod volumes |
 | `extraVolumeMounts` | list | `[]` | Extra container volume mounts |
+
+## SSH target reporting
+
+Set `ssh.enabled=true` to add a DaemonSet that runs `sagax-agent --ssh-only`
+on every node. It mounts the node host key read-only, reports `spec.nodeName`,
+`status.hostIP`, the configured port, and login users, and never mounts a
+service account token or kubeconfig. The broker must run with SSH signing
+enabled, and the node's `sshd` must trust the broker SSH user CA.
+
+```bash
+--set ssh.enabled=true --set ssh.users[0]=root
+```
 
 ## Security notes
 

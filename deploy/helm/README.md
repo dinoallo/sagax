@@ -66,8 +66,9 @@ BROKER_SANS='DNS:sagax-broker.sagax-system.svc,DNS:sagax-broker.sagax-system.svc
 |------|-----------|
 | `ca.crt`, `ca.key` | Broker trust anchor and agent roots; `ca.key` signs enrolled CLI certificates |
 | `broker.crt`, `broker.key` | `sagax-broker` chart |
-| `agent.crt`, `agent.key` | `sagax-agent` chart |
+| `agent.crt`, `agent.key` | `sagax-agent` chart; `agent.crt` carries `OU=agent` so it may report SSH targets |
 | `cli.crt`, `cli.key` | Static `sagax` CLI identity (optional; enrollment is recommended) |
+| `ssh_user_ca`, `ssh_user_ca.pub` | OpenSSH user CA for the broker and node `sshd` (optional; only when SSH signing is enabled) |
 
 ## 2. Install the broker
 

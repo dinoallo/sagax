@@ -51,6 +51,10 @@ unset SAGAX_ENROLL_TOKEN
 证书在进入生命周期最后三分之一时自动续期，续期只使用证书本身，不需要 token。
 `sagax logout` 删除保存的身份；不带 token 的 `sagax login` 只校验已有身份。
 
+签发证书的 CN 来自 enrollment 凭据，而不是 CSR：token 文件模式用 token 的
+`--subject`，TokenReview 模式用 ServiceAccount 用户名。`--name` /
+`SAGAX_IDENTITY_NAME` 只在凭据没有指定 subject 时影响 CSR；续期不能更改 CN。
+
 **静态证书（break-glass）。** 如果运维方分发的是 `ca.crt`、`cli.crt` 和
 `cli.key`，在 `~/.config/sagax/config.json` 里指向它们（`ca_file`、`cert_file`、
 `key_file`），或者 export `SAGAX_CA_FILE`、`SAGAX_CERT_FILE` 和
@@ -81,6 +85,52 @@ kubectl get pods -A
 表示这台机器没有可用的客户端身份：向运维方索取一次性 token 并执行
 `sagax login`，不要重试（见[退出码](#退出码)）。
 
+## SSH 登录节点
+
+如果运维方开启了 SSH 目标上报，同一份身份也可以通过 SSH 登录 Kubernetes
+节点。CLI 不会写 `~/.ssh/config` 或 `~/.ssh/known_hosts`；它会在
+`/tmp/sagax-<session>-ssh-<target>/` 下生成一把 session 级 ed25519 密钥，并且
+只把公钥交给 Broker 签发短期 OpenSSH 用户证书。
+
+```bash
+# 发现节点目标及其实时状态。
+sagax ssh ls --json
+
+# 在节点上执行一条命令。
+sagax ssh a/node-1 --user root -- hostname
+
+# 在同一个 shell 中复用同一份隔离的 SSH 配置。
+export SAGAX_SSH_CONFIG="$(sagax ssh use a/node-1 --user root)"
+ssh -F "$SAGAX_SSH_CONFIG" a/node-1
+```
+
+### 连接复用（可选）
+
+默认每次调用 `sagax ssh` 都会新建一条 SSH 连接。如果要对同一个目标连续执行
+多条短命令，可以加 `--mux`，让 OpenSSH 复用一条已认证的连接：
+
+```bash
+sagax ssh a/node-1 --user root --mux -- systemctl status kubelet
+```
+
+复用**默认关闭**，按每次调用显式开启。空闲的 master 会存活
+`--mux-persist`（默认 `60s`，最大 `5m`）；在它存活期间，短期证书过期不会影响
+通过它新建的 channel。生成的配置会设置 `ServerAliveInterval 15` 和
+`ServerAliveCountMax 3`，因此网络路径消失时 master 会在约 45 秒内退出；
+`sagax ssh` 在连接前也会清理残留的 control socket。只在对同一目标连续执行短
+命令时使用 `--mux`；一次性命令、敏感目标和长时间会话请保持关闭。`--force` 会
+同时退出已有 mux master，确保新签发的证书真正被使用。
+
+`sagax ssh ls` 返回与集群发现相同的 `healthy` / `stale` / `offline` 状态。
+目标不可用或尚未上报 host key 时，`sagax ssh` 以退出码 `3` 退出；Broker 的
+SSH 策略拒绝目标或 principal 时以退出码 `5` 退出，此时应联系运维方授权，不要
+重试。目标必须提供所请求的登录用户（例如 `root`），并且策略必须允许你的证书
+subject 访问该目标和 principal。
+
+SSH 配置会固定 Agent 上报的 host key（`StrictHostKeyChecking yes`，
+`UserKnownHostsFile` 位于 session 目录内），使用 `IdentitiesOnly yes`，并禁用
+密码和键盘交互认证。私钥和证书权限为 `0600`，永远不会离开本机。
+
 ## CLI 约定
 
 标准输出是机器可读的；供人阅读的诊断信息走 stderr。
@@ -94,6 +144,9 @@ kubectl get pods -A
 | `sagax discover [--json]` | `ls` 的别名 |
 | `sagax use <cluster> [--print-path]` | 校验集群 `healthy`，写入 `/tmp/sagax-<session>-<cluster>/kubeconfig`（`0600`），打印路径 |
 | `sagax exec <cluster> -- <cmd...>` | 健康检查、临时 kubeconfig、注入 `KUBECONFIG`、透传子进程退出码 |
+| `sagax ssh ls [--json]` | `GET /v1/ssh/targets`；非 TTY 默认输出紧凑 JSON |
+| `sagax ssh use <target> [--user USER] [--mux]` | 健康检查、session 密钥 + 短期证书，写入 `/tmp/sagax-<session>-ssh-<target>/config`，打印路径 |
+| `sagax ssh <target> [--user USER] [--mux] [-- <cmd...>]` | 同 `ssh use`，然后执行 `ssh -F <config> <target>`；透传子进程退出码 |
 | `sagax skill install [--scope user\|project]` | 写入内嵌的 `SKILL.md` |
 | `sagax skill print` | 打印内嵌的 `SKILL.md` |
 | `sagax instructions [--scope user\|project] [--write]` | 打印或写入内嵌的 `AGENTS.md` 约定 |
@@ -148,7 +201,7 @@ worktree 中的 session）都能读到。如果 session 运行在容器里、`HO
 | `SAGAX_INSECURE` | 允许不带客户端证书访问明文 `http://` Broker（仅用于测试） |
 | `SAGAX_ENROLL_TOKEN` | `sagax login` 读取的一次性签发 token（避免 token 进入 argv） |
 | `SAGAX_IDENTITY_DIR` | 签发客户端身份的存放目录（默认 `~/.config/sagax/identity`） |
-| `SAGAX_IDENTITY_NAME` | `sagax login` 使用的证书 CN（默认 `user@hostname`） |
+| `SAGAX_IDENTITY_NAME` | enrollment 凭据没有指定 subject 时使用的 CSR CN（默认 `user@hostname`）；token/TokenReview 的 subject 优先 |
 | `SAGAX_TOKEN_TTL` | `sagax token new` 的默认有效期（仅运维；默认 `24h`） |
 | `SAGAX_BROKER_URL` | Broker 基础 URL（`https://...`） |
 | `SAGAX_CA_FILE` | CA 证书包 |
@@ -158,6 +211,9 @@ worktree 中的 session）都能读到。如果 session 运行在容器里、`HO
 | `SAGAX_TIMEOUT` | 请求超时（默认 `10s`） |
 | `SAGAX_SESSION_ID` | 可选的显式 session 标识 |
 | `SAGAX_CACHE_TTL` | 未变化的 session kubeconfig 复用窗口（默认 `5m`） |
+| `SAGAX_SSH_CONFIG` | 给 `ssh -F` 用的 shell 变量；由 `sagax ssh use` 设置，CLI 不读取 |
+| `SAGAX_SSH_MUX` | `--mux` 的默认值（可选；设为 `true` 则默认开启） |
+| `SAGAX_SSH_MUX_PERSIST` | mux master 的默认空闲存活时间（默认 `60s`，最大 `5m`） |
 
 ```bash
 export SAGAX_BROKER_URL=https://192.168.128.103:8443
@@ -168,8 +224,10 @@ export SAGAX_KEY_FILE=~/.sagax/cli.key
 sagax ls --json   # 管道中输出紧凑 JSON，TTY 中输出人类可读表格
 ```
 
-如果未设置 `SAGAX_SESSION_ID`，CLI 会根据终端设备、父进程 PID 和工作目录推导出
-一个稳定的标识。因此即使由同一个工具启动，两个 worktree 也会得到各自独立的路径。
+如果未设置 `SAGAX_SESSION_ID`，在 Codex 中运行时 CLI 会使用 `CODEX_SESSION_ID`
+（或 `CODEX_THREAD_ID`），因此 session 目录、证书缓存和 SSH mux 复用都能跨工具调用
+保持稳定。在 Codex 之外，CLI 会根据终端设备、父进程 PID 和工作目录推导出一个稳定
+的标识，因此即使由同一个工具启动，两个 worktree 也会得到各自独立的路径。
 
 ### 退出码
 
@@ -181,15 +239,17 @@ sagax ls --json   # 管道中输出紧凑 JSON，TTY 中输出人类可读表格
 | `3` | 目标集群不可用（`stale` / `offline`，HTTP 409） | 熔断，禁止重试，提示 `last_seen_at` 和 `healthy_clusters` |
 | `3` | 凭据尚未上报（`credentials_unavailable`，HTTP 409） | 集群是健康的；Agent 会在重发间隔内重新上报 kubeconfig，稍后重试或重启该集群的 Agent |
 | `4` | 未认证（没有客户端身份、证书过期或 HTTP 401） | 向运维方索取一次性 token 并执行 `sagax login`，不要重试 |
+| `5` | SSH 被拒绝（已认证，但 Broker 策略拒绝该目标或 principal） | 联系运维方在 SSH 策略中授权，不要重试 |
 
-`sagax exec` 会原样透传子进程退出码。缺少或过期的客户端身份会在 stderr 中
-报告，并附带一条可直接执行的 `sagax login` 命令。
+`sagax exec` 和 `sagax ssh` 会原样透传子进程退出码。缺少或过期的客户端身份
+会在 stderr 中报告，并附带一条可直接执行的 `sagax login` 命令。
 
 ## Codex skill 与规则
 
 CLI 内嵌了一份 Skill 和一份 `AGENTS.md` 约定，用来教会 Codex 上面的流程：先发现、
-只用 `healthy` 集群、遇到退出码 `3`（集群不可用）和 `4`（没有客户端身份：
-索取一次性 token，不要重试）就停止、永远不碰 `~/.kube/config`。
+只用 `healthy` 集群和 SSH 目标、遇到退出码 `3`（不可用）、`4`（没有客户端身份：
+索取一次性 token，不要重试）和 `5`（SSH 策略拒绝）就停止、永远不碰
+`~/.kube/config`、`~/.ssh/config` 和 `~/.ssh/known_hosts`。
 
 ```bash
 sagax skill print                           # 查看内嵌的 SKILL.md
@@ -220,10 +280,14 @@ sagax instructions --write --scope user     # ~/.codex/AGENTS.md
 
 ## Session 隔离
 
-- 未设置 `SAGAX_SESSION_ID` 时，CLI 根据终端设备、父进程 PID 和工作目录推导
-  稳定的标识，因此即使由同一个工具启动，两个 worktree 也会得到各自独立的文件。
+- 未设置 `SAGAX_SESSION_ID` 时，在 Codex 中 CLI 使用 `CODEX_SESSION_ID`（或
+  `CODEX_THREAD_ID`），因此缓存和 mux 复用可以跨工具调用保持稳定。在 Codex 之外，
+  CLI 根据终端设备、父进程 PID 和工作目录推导稳定的标识，因此即使由同一个工具
+  启动，两个 worktree 也会得到各自独立的文件。
 - kubeconfig 位于 `/tmp/sagax-<session>-<cluster>/kubeconfig`（目录 `0700`，
   文件 `0600）。`~/.kube/config` 永远不会被读写。
+- SSH session 文件位于 `/tmp/sagax-<session>-ssh-<target>/`（目录 `0700`，文件
+  `0600`）。`~/.ssh/config` 和 `~/.ssh/known_hosts` 永远不会被读写。
 - `SAGAX_CACHE_TTL`（默认 `5m`）：未变化的 session kubeconfig 会被原地保留，
   而不是每次 `sagax use` 都重写；但每次仍会向 Broker 查询集群状态。
 - `sagax exec` 不会把 `SAGAX_ENROLL_TOKEN` 传给子进程。

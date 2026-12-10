@@ -61,8 +61,9 @@ BROKER_SANS='DNS:sagax-broker.sagax-system.svc,DNS:sagax-broker.sagax-system.svc
 |------|--------|
 | `ca.crt`、`ca.key` | Broker 信任锚、Agent 根证书；`ca.key` 用于签发 CLI 证书 |
 | `broker.crt`、`broker.key` | `sagax-broker` Chart |
-| `agent.crt`、`agent.key` | `sagax-agent` Chart |
+| `agent.crt`、`agent.key` | `sagax-agent` Chart；`agent.crt` 带 `OU=agent`，可上报 SSH 目标 |
 | `cli.crt`、`cli.key` | 静态 `sagax` CLI 身份（可选，推荐改用证书签发） |
+| `ssh_user_ca`、`ssh_user_ca.pub` | Broker 和节点 `sshd` 使用的 OpenSSH 用户 CA（可选，仅在启用 SSH 签名时需要） |
 
 ## 2. 安装 Broker
 

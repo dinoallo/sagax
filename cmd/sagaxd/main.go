@@ -49,6 +49,10 @@ func run() int {
 		enrollK8sAPI  = flag.String("enroll-kubernetes-api-server", envString("SAGAX_ENROLL_KUBERNETES_API_SERVER", ""), "Kubernetes API server (default: in-cluster environment)")
 		enrollK8sCA   = flag.String("enroll-kubernetes-ca-file", envString("SAGAX_ENROLL_KUBERNETES_CA_FILE", ""), "Kubernetes API CA bundle (default: projected service account CA)")
 		enrollK8sTok  = flag.String("enroll-kubernetes-token-file", envString("SAGAX_ENROLL_KUBERNETES_TOKEN_FILE", ""), "broker service account token (default: projected token)")
+		ssh           = flag.Bool("ssh", envBool("SAGAX_SSH", false), "enable SSH target discovery and certificate signing")
+		sshCAKey      = flag.String("ssh-user-ca-key", envString("SAGAX_SSH_USER_CA_KEY_FILE", ""), "OpenSSH user CA private key")
+		sshCertTTL    = flag.Duration("ssh-cert-ttl", envDuration("SAGAX_SSH_CERT_TTL", 0), "lifetime of issued SSH user certificates (default 1h)")
+		sshPolicy     = flag.String("ssh-policy-file", envString("SAGAX_SSH_POLICY_FILE", ""), "JSON policy mapping subjects to SSH targets and principals")
 		showVersion   = flag.Bool("version", false, "print version and exit")
 	)
 	flag.Parse()
@@ -91,6 +95,23 @@ func run() int {
 		fmt.Fprintln(os.Stderr, "sagaxd: enrollment flags require --enroll")
 		return 2
 	}
+	if *ssh {
+		if *sshCAKey == "" {
+			fmt.Fprintln(os.Stderr, "sagaxd: --ssh requires --ssh-user-ca-key")
+			return 2
+		}
+		if *sshPolicy == "" {
+			fmt.Fprintln(os.Stderr, "sagaxd: --ssh requires --ssh-policy-file")
+			return 2
+		}
+		if *sshCertTTL < 0 {
+			fmt.Fprintln(os.Stderr, "sagaxd: --ssh-cert-ttl must not be negative")
+			return 2
+		}
+	} else if *sshCAKey != "" || *sshPolicy != "" {
+		fmt.Fprintln(os.Stderr, "sagaxd: SSH flags require --ssh")
+		return 2
+	}
 	srv, err := broker.New(broker.Config{
 		Listen:        *listen,
 		CAFile:        *caFile,
@@ -112,6 +133,12 @@ func run() int {
 			TokenFile:  *enrollTokens,
 			StateFile:  *enrollState,
 			Kubernetes: k8sEnroll,
+		},
+		SSH: broker.SSHConfig{
+			Enabled:       *ssh,
+			UserCAKeyFile: *sshCAKey,
+			CertTTL:       *sshCertTTL,
+			PolicyFile:    *sshPolicy,
 		},
 	})
 	if err != nil {

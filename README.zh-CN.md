@@ -27,9 +27,9 @@ token）；本地 `sagax` CLI 自动发现健康集群，并把凭据写入当�
 
 | 二进制 | 包路径 | 作用 |
 |--------|--------|------|
-| `sagaxd` | `cmd/sagaxd` | mTLS Broker：接收心跳、维护集群注册表、执行 healthy/stale/offline 状态判定、分发凭据 |
-| `sagax-agent` | `cmd/sagax-agent` | 集群侧上报组件：读取预置 kubeconfig 或通过 TokenRequest 签发短期 token，默认每 15s 发送心跳 |
-| `sagax` | `cmd/sagax` | AI 友好的本地 CLI：集群发现、Session 隔离的 `KUBECONFIG`、`exec`、内嵌 Skill/规则 |
+| `sagaxd` | `cmd/sagaxd` | mTLS Broker：接收心跳、维护集群/SSH 注册表、执行 healthy/stale/offline 状态判定、分发凭据、签发 SSH 证书 |
+| `sagax-agent` | `cmd/sagax-agent` | 集群侧上报组件：读取预置 kubeconfig 或通过 TokenRequest 签发短期 token，默认每 15s 发送心跳，也可上报节点 SSH 目标 |
+| `sagax` | `cmd/sagax` | AI 友好的本地 CLI：集群发现、Session 隔离的 `KUBECONFIG` 和 SSH 配置、`exec`/`ssh`、内嵌 Skill/规则 |
 
 ## 特性
 
@@ -47,10 +47,15 @@ token）；本地 `sagax` CLI 自动发现健康集群，并把凭据写入当�
 - **Session 隔离**：每个 CLI session 拥有独立目录
   `/tmp/sagax-<session>-<cluster>/`（权限 `0700`），其中 kubeconfig 权限为
   `0600`。`~/.kube/config` 永远不会被触碰。
+- **节点 SSH 访问**：DaemonSet Agent 上报每个节点的 SSH host key、端口和登录
+  用户；Broker 签发短期 OpenSSH 用户证书，CLI 在
+  `/tmp/sagax-<session>-ssh-<target>/` 下保存 session 级密钥，不碰
+  `~/.ssh/config` 和 `~/.ssh/known_hosts`。
 - **集群重建处理**：同一 `cluster_name` 下出现新的 `cluster_uid` 时，旧记录和
   凭据会被替换。
 - **可执行的错误信息**：`stale`/`offline` 和未找到的响应都附带当前的
-  `healthy_clusters`，AI 可以直接切换集群或询问用户，而不必重试。
+  `healthy_clusters`（SSH 则是 `healthy_targets`），AI 可以直接切换目标或询问
+  用户，而不必重试。
 - **Codex 集成**：`sagax skill install` 和 `sagax instructions` 内嵌了使用约定
   和 Kubernetes 集群发现规则。
 
@@ -104,6 +109,19 @@ sagax exec a -- kubectl get nodes                 # 执行单条命令
 export KUBECONFIG="$(sagax use a --print-path)"   # 执行多条命令
 kubectl get pods -A
 ```
+
+如果集群同时上报了 SSH 目标（见[节点 SSH 访问](docs/deployment.zh-CN.md#节点-ssh-访问)），
+同一份身份也可以登录节点：
+
+```bash
+sagax ssh ls --json                              # 列出节点 SSH 目标
+sagax ssh a/node-1 --user root -- hostname       # 执行单条命令
+export SAGAX_SSH_CONFIG="$(sagax ssh use a/node-1 --user root)"
+ssh -F "$SAGAX_SSH_CONFIG" a/node-1               # 执行多条命令
+```
+
+加 `--mux` 可以为多条短命令复用一条已认证连接（默认关闭；空闲 master 最多存活
+5 分钟，期间证书过期不生效）。
 
 如果运维方分发的是证书文件（`ca.crt`、`cli.crt`、`cli.key`）而不是 token，
 在 `~/.config/sagax/config.json` 里指向它们即可，见[配置文件](docs/user-guide.zh-CN.md#配置文件)。

@@ -11,6 +11,8 @@ const (
 	PathCredential = "/v1/clusters/"
 	PathSuffix     = "/credentials"
 	PathEnroll     = "/v1/enroll"
+	PathSSHTargets = "/v1/ssh/targets"
+	PathSSHSign    = "/v1/ssh/sign"
 
 	StatusHealthy = "healthy"
 	StatusStale   = "stale"
@@ -19,16 +21,24 @@ const (
 	RoleClusterAdmin = "cluster-admin"
 
 	CapabilityK8sAdmin = "k8s-admin"
+	CapabilitySSH      = "ssh"
 
-	ErrorClusterNotFound    = "cluster_not_found"
-	ErrorClusterUnavailable = "cluster_unavailable"
-	ErrorCredentialsMissing = "credentials_unavailable"
-	ErrorInvalidRequest     = "invalid_request"
-	ErrorInvalidKubeconfig  = "invalid_kubeconfig"
-	ErrorUnauthorized       = "unauthorized"
-	ErrorEnrollRejected     = "enrollment_rejected"
-	ErrorInvalidCSR         = "invalid_csr"
-	ErrorNotFound           = "not_found"
+	ErrorClusterNotFound       = "cluster_not_found"
+	ErrorClusterUnavailable    = "cluster_unavailable"
+	ErrorCredentialsMissing    = "credentials_unavailable"
+	ErrorInvalidRequest        = "invalid_request"
+	ErrorInvalidKubeconfig     = "invalid_kubeconfig"
+	ErrorUnauthorized          = "unauthorized"
+	ErrorEnrollRejected        = "enrollment_rejected"
+	ErrorInvalidCSR            = "invalid_csr"
+	ErrorNotFound              = "not_found"
+	ErrorSSHTargetNotFound     = "ssh_target_not_found"
+	ErrorSSHTargetUnavailable  = "ssh_target_unavailable"
+	ErrorSSHHostKeyUnavailable = "ssh_host_key_unavailable"
+	ErrorSSHForbidden          = "ssh_forbidden"
+	ErrorSSHPublicKeyInvalid   = "ssh_public_key_invalid"
+	ErrorSSHAgentIdentity      = "ssh_agent_identity_required"
+	ErrorSSHSignFailed         = "ssh_sign_failed"
 )
 
 // HeartbeatRequest is the payload sent by sagax-agent.
@@ -41,8 +51,12 @@ type HeartbeatRequest struct {
 	Summary      string            `json:"summary,omitempty"`
 	Capabilities []string          `json:"capabilities,omitempty"`
 	// Kubeconfig is optional: omitted when unchanged.
-	Kubeconfig string    `json:"kubeconfig,omitempty"`
-	ReportedAt time.Time `json:"reported_at,omitempty"`
+	Kubeconfig string `json:"kubeconfig,omitempty"`
+	// SSHTargets reports the SSH hosts reachable through this agent. Omitted
+	// when the agent does not manage SSH targets. Existing targets are kept
+	// when omitted, and each target tracks its own last-seen time.
+	SSHTargets []SSHTarget `json:"ssh_targets,omitempty"`
+	ReportedAt time.Time   `json:"reported_at,omitempty"`
 }
 
 // Cluster is a discovery record. It intentionally omits the kubeconfig.
@@ -57,6 +71,40 @@ type Cluster struct {
 	Labels       map[string]string `json:"labels,omitempty"`
 	Summary      string            `json:"summary,omitempty"`
 	Capabilities []string          `json:"capabilities,omitempty"`
+}
+
+// SSHTarget describes an SSH host reported by an agent. HostKey is the
+// public host key in authorized_keys form; the broker never stores or returns
+// SSH private keys.
+type SSHTarget struct {
+	Name         string            `json:"name"`
+	ClusterName  string            `json:"cluster_name"`
+	NodeName     string            `json:"node_name,omitempty"`
+	Host         string            `json:"host"`
+	Port         int               `json:"port,omitempty"`
+	Users        []string          `json:"users,omitempty"`
+	HostKey      string            `json:"host_key,omitempty"`
+	Labels       map[string]string `json:"labels,omitempty"`
+	Status       string            `json:"status,omitempty"`
+	StatusReason string            `json:"status_reason,omitempty"`
+	LastSeenAt   time.Time         `json:"last_seen_at,omitempty"`
+}
+
+// SSHSignRequest asks sagaxd to sign an SSH user certificate. Only the public
+// key is sent; the private key never leaves the client.
+type SSHSignRequest struct {
+	Target     string   `json:"target"`
+	PublicKey  string   `json:"public_key"`
+	Principals []string `json:"principals,omitempty"`
+}
+
+// SSHSignResponse is the result of a successful SSH certificate signing.
+type SSHSignResponse struct {
+	Target      SSHTarget `json:"target"`
+	Certificate string    `json:"certificate"`
+	CAPublicKey string    `json:"ca_public_key,omitempty"`
+	Principals  []string  `json:"principals"`
+	ExpiresAt   time.Time `json:"expires_at"`
 }
 
 // Credentials is the response for GET /v1/clusters/{name}/credentials.
@@ -98,4 +146,5 @@ type Error struct {
 	LastSeenAt      *time.Time `json:"last_seen_at,omitempty"`
 	Message         string     `json:"message"`
 	HealthyClusters []string   `json:"healthy_clusters"`
+	HealthyTargets  []string   `json:"healthy_targets,omitempty"`
 }

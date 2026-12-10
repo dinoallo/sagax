@@ -251,6 +251,56 @@ func (c *Client) Credentials(ctx context.Context, name string) (*api.Credentials
 	return &out, nil
 }
 
+// SSHTargets calls GET /v1/ssh/targets.
+func (c *Client) SSHTargets(ctx context.Context) ([]api.SSHTarget, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url(api.PathSSHTargets), nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, wrapTransportError(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, readAPIError(resp)
+	}
+	var out []api.SSHTarget
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, fmt.Errorf("decode SSH target list: %w", err)
+	}
+	if out == nil {
+		out = []api.SSHTarget{}
+	}
+	return out, nil
+}
+
+// SignSSH calls POST /v1/ssh/sign.
+func (c *Client) SignSSH(ctx context.Context, signReq api.SSHSignRequest) (*api.SSHSignResponse, error) {
+	body, err := json.Marshal(signReq)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url(api.PathSSHSign), bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, wrapTransportError(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, readAPIError(resp)
+	}
+	var out api.SSHSignResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, fmt.Errorf("decode SSH sign response: %w", err)
+	}
+	return &out, nil
+}
+
 // EnrollOptions configures a POST /v1/enroll request.
 type EnrollOptions struct {
 	// CSRPEM is the PEM-encoded certificate signing request.
@@ -331,6 +381,7 @@ type APIError struct {
 	LastSeenAt      *time.Time `json:"last_seen_at,omitempty"`
 	Message         string     `json:"message"`
 	HealthyClusters []string   `json:"healthy_clusters"`
+	HealthyTargets  []string   `json:"healthy_targets,omitempty"`
 	Raw             []byte     `json:"-"`
 }
 

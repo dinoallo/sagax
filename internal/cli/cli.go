@@ -36,6 +36,10 @@ const (
 	// Agents should ask the operator for an enrollment token instead of
 	// retrying the command.
 	ExitNotAuthenticated = 4
+	// ExitSSHForbidden means the caller is authenticated but the broker's SSH
+	// policy denied the target or principal. Ask an operator for access
+	// instead of retrying.
+	ExitSSHForbidden = 5
 )
 
 // Options are the global connection options, configurable by flag or env.
@@ -115,6 +119,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return runSkill(rest, stdout, stderr)
 	case "instructions":
 		return runInstructions(rest, stdout, stderr)
+	case "ssh":
+		return runSSH(ctx, opts, rest, stdout, stderr)
 	case "version", "--version", "-v":
 		fmt.Fprintf(stdout, "sagax %s\n", version.Version)
 		return ExitSuccess
@@ -450,7 +456,7 @@ func writeCompactJSON(w io.Writer, v any) {
 }
 
 func printAPIError(stdout, stderr io.Writer, err error) {
-	e := api.Error{Error: "broker_unreachable", Message: err.Error(), HealthyClusters: []string{}}
+	e := api.Error{Error: "broker_unreachable", Message: err.Error(), HealthyClusters: []string{}, HealthyTargets: []string{}}
 	var ae *brokerclient.APIError
 	if errors.As(err, &ae) {
 		e = api.Error{
@@ -476,6 +482,9 @@ func printAPIError(stdout, stderr io.Writer, err error) {
 	if len(e.HealthyClusters) > 0 {
 		fmt.Fprintf(stderr, "sagax: healthy clusters: %s\n", strings.Join(e.HealthyClusters, ", "))
 	}
+	if len(e.HealthyTargets) > 0 {
+		fmt.Fprintf(stderr, "sagax: healthy SSH targets: %s\n", strings.Join(e.HealthyTargets, ", "))
+	}
 }
 
 func printLocalError(stderr io.Writer, err error) {
@@ -492,6 +501,8 @@ func exitCodeFor(err error) int {
 			return ExitClusterUnavailable
 		case http.StatusUnauthorized:
 			return ExitNotAuthenticated
+		case http.StatusForbidden:
+			return ExitSSHForbidden
 		default:
 			return ExitGeneral
 		}
@@ -513,6 +524,11 @@ Commands:
   discover [--json]               Alias for ls
   use <cluster> [--print-path]    Write a session-scoped kubeconfig
   exec <cluster> -- <cmd...>      Run a command with KUBECONFIG injected
+  ssh ls [--json]                 List SSH targets and live status
+  ssh use <target> [--user USER] [--mux]
+                                  Write a session-scoped SSH config
+  ssh <target> [--user USER] [--mux] [-- <cmd...>]
+                                  SSH into a target with a short-lived certificate
   skill install [--scope user|project]
                                   Install the embedded SKILL.md
   skill print                     Print the embedded SKILL.md

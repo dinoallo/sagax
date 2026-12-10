@@ -133,6 +133,11 @@ docker run -d --name sagax-broker --network host \
   --stale-after 60s --offline-after 300s
 ```
 
+如需 SSH 签名，添加 `--ssh --ssh-user-ca-key /certs/ssh_user_ca
+--ssh-policy-file /state/ssh-policy.json`，并把 OpenSSH 用户 CA 放到
+`deploy/certs/out`、策略文件放到 `deploy/runtime`。`scripts/run-broker.sh`
+可以通过 `SSH_ENABLED=true` 启用。
+
 或者直接运行二进制：
 
 ```bash
@@ -339,6 +344,10 @@ operator                             user / sagax CLI                sagaxd
 `enrollment.enabled=true`，并配合 `enrollment.kubernetes.enabled=true` 和/或
 `enrollment.tokenSecret`。
 
+签发证书的 CN 由 enrollment 凭据决定：token 的 `--subject`，或 TokenReview 返回的
+ServiceAccount 用户名。CSR 里的 CN 不会被信任，因此为 `alice` 签发的 token 不能
+冒充其他 CN。
+
 ### 一次性 token（token 文件）
 
 `sagax token new` 只打印一次 token，落盘的只有它的 SHA-256。token 有 TTL 和
@@ -397,6 +406,125 @@ token 从环境变量读取，不会进入 argv 或 shell history。`sagax login
 **退出码 4（未认证）。** 没有可用身份、证书已过期或 Broker 返回 `401`。CLI
 会打印一条带 Broker URL 的 `sagax login` 命令；Agent 应向运维方索取 token，
 而不是重试。
+
+## 节点 SSH 访问
+
+Sagax 还可以为 Kubernetes 节点分发短期 **OpenSSH 用户证书**。流程和 kubeconfig
+相同：节点侧 Agent 上报目标和 host key，Broker 为 session 级公钥签名，CLI 在
+本地保存私钥。不会向节点分发私钥，也不需要维护 `authorized_keys`。
+
+### 1. 创建 SSH 用户 CA
+
+只要机器上有 `ssh-keygen`，`deploy/certs/gen-certs.sh` 现在会生成一把 ed25519
+OpenSSH 用户 CA：`ssh_user_ca` / `ssh_user_ca.pub`。私钥属于 Broker；公钥需要
+放进每个节点的 `sshd`：
+
+```text
+# 每个节点上的 /etc/ssh/sshd_config.d/sagax.conf
+TrustedUserCAKeys /etc/ssh/sagax_user_ca.pub
+
+# 可选的纵深防御：限制每个系统用户允许哪些证书 principal。不配置时，
+# 证书 principal 必须等于登录用户（例如 root）。
+AuthorizedPrincipalsFile /etc/ssh/sagax_principals/%u
+```
+
+```bash
+sudo install -m 0644 ssh_user_ca.pub /etc/ssh/sagax_user_ca.pub
+sudo systemctl restart sshd
+```
+
+`PermitRootLogin prohibit-password`（常见默认值）就足以支持证书认证，`yes` 也
+可以。如果 sshd 使用 `UsePAM no`，请确保目标账号没有被密码锁定，因为 sshd
+会在校验证书之前拒绝锁定账号。使用常见的 `UsePAM yes` 时，即使账号密码已锁定，
+证书登录也能工作。
+
+上报 SSH 目标的 Agent 证书必须带 `OU=agent`。`gen-certs.sh` 现在会这样生成；
+如果你复用没有该标记的旧 `agent.crt`，请先重新生成，否则 Broker 会拒绝来自
+用户证书的 SSH 目标心跳。
+
+### 2. 配置 Broker
+
+开启 SSH 签名，并挂载用户 CA 和授权策略。策略默认拒绝：一条规则必须同时匹配
+证书 subject、目标名和登录 principal。subject 是已登录客户端证书的 `CN`（例如
+`alice`）；使用 Kubernetes TokenReview 签发时则是 ServiceAccount 用户名。如果保留
+静态 break-glass 证书，请为它的 CN 单独加一条 subject 规则；不要让多人共用同一个
+CN。
+
+```json
+{
+  "rules": [
+    { "subjects": ["alice"], "targets": ["a/*"], "principals": ["root"] },
+    { "subjects": ["system:serviceaccount:sagax-system:ops"], "targets": ["*"], "principals": ["root"] }
+  ]
+}
+```
+
+```bash
+helm upgrade --install sagax-broker deploy/helm/sagax-broker \
+  --namespace sagax-system --create-namespace \
+  --set-file tls.ca="$CERT_DIR/ca.crt" \
+  --set-file tls.cert="$CERT_DIR/broker.crt" \
+  --set-file tls.key="$CERT_DIR/broker.key" \
+  --set ssh.enabled=true \
+  --set-file ssh.userCA="$CERT_DIR/ssh_user_ca" \
+  --set-file ssh.policy=ssh-policy.json
+```
+
+也可以用 `ssh.userCAKeySecret` 和 `ssh.policyConfigMap` 指向已有的
+Secret/ConfigMap。SSH 签名要求 mTLS，不能和 `--insecure` 同时使用。Broker 状态
+文件现在也会保存 SSH 目标；版本 1 的旧状态文件仍然可以读取。
+
+### 3. 启用节点 Agent DaemonSet
+
+安装 Agent chart 时设置 `ssh.enabled=true`。除了集群 Agent Deployment 之外，
+chart 还会渲染一个 DaemonSet，在每个节点上运行 `sagax-agent --ssh-only`，
+只读挂载 `/etc/ssh/ssh_host_ed25519_key.pub`，并上报节点名、`status.hostIP`、
+SSH 端口和登录用户。它不挂载 ServiceAccount token，也不签发 kubeconfig。
+
+```bash
+helm upgrade --install sagax-agent deploy/helm/sagax-agent \
+  --namespace sagax-system --create-namespace \
+  --set broker.url=https://192.168.128.103:8443 \
+  --set cluster.name=a \
+  --set cluster.uid="$CLUSTER_UID" \
+  --set cluster.apiServer=https://192.168.129.28:6443 \
+  --set-file tls.ca="$CERT_DIR/ca.crt" \
+  --set-file tls.cert="$CERT_DIR/agent.crt" \
+  --set-file tls.key="$CERT_DIR/agent.key" \
+  --set ssh.enabled=true
+```
+
+DaemonSet 默认使用 chart 级别的调度设置。如果要在带 taint 的控制平面节点上
+运行，可以加 `--set 'ssh.tolerations[0].key=...'`，或在 values 文件中设置
+`ssh.tolerations`。
+
+### 4. 使用
+
+```bash
+sagax ssh ls --json
+sagax ssh a/node-1 --user root -- hostname
+export SAGAX_SSH_CONFIG="$(sagax ssh use a/node-1 --user root)"
+ssh -F "$SAGAX_SSH_CONFIG" a/node-1
+```
+
+连接复用是可选的：`sagax ssh <target> --mux` 会为重复命令复用一条已认证的连接。
+空闲 master 最多存活 5 分钟（`--mux-persist`），在它存活期间证书过期不会影响新建
+channel；生成的配置还会使用 `ServerAliveInterval`，因此网络路径断开时 master 会
+自行退出。
+
+CLI 会在 `/tmp/sagax-<session>-ssh-<target>/` 下写入 session 级 ed25519 密钥、
+签名后的 `-cert.pub`、固定了上报 host key 的 `known_hosts`，以及禁用密码认证的
+`ssh_config`。目标 stale/offline 或缺少 host key 时，`sagax ssh` 以退出码 `3`
+退出；Broker 策略拒绝时以退出码 `5` 退出。
+
+### SSH API
+
+- `GET /v1/ssh/targets` 返回不包含私密信息的发现记录。每个目标有自己的
+  `status`、`last_seen_at`、`host`、`port`、`users` 和 `host_key`。
+- `POST /v1/ssh/sign` 接收 `{target, public_key, principals}`，返回 OpenSSH
+  用户证书、CA 公钥、允许的 principal 和过期时间。只接受 ed25519 公钥；服务端
+  永远不会收到私钥。principal 会与目标的 `users` 列表和策略取交集，因此客户端
+  不能请求任意用户。
 
 ## Agent 凭据模式
 
@@ -496,10 +624,13 @@ TLS 1.3。请求和响应均为 JSON。唯一的例外是显式的 `sagaxd --ins
 
 ```json
 {
-  "csr_pem": "-----BEGIN CERTIFICATE REQUEST-----\n...\n-----END CERTIFICATE REQUEST-----\n",
-  "subject": "alice"
+  "csr_pem": "-----BEGIN CERTIFICATE REQUEST-----\n...\n-----END CERTIFICATE REQUEST-----\n"
 }
 ```
+
+证书 subject 由 enrollment 凭据决定：token 的 `--subject`，或 TokenReview 返回的
+ServiceAccount 用户名。CSR 里的 CN 不会被信任，因此为 `alice` 签发的 token 不能
+冒充其他 CN。
 
 认证方式按以下顺序尝试：
 
@@ -614,6 +745,20 @@ TLS 1.3。请求和响应均为 JSON。唯一的例外是显式的 `sagaxd --ins
   CA 指纹，应在其短暂有效期内视作 bearer 凭据。
 - 签发的客户端证书仅用于 client auth、非 CA、带 `OU=enrolled` 标记，且只能在
   生命周期最后三分之一内续期，续期不能更改 subject。
+- SSH 用户证书由独立的 OpenSSH 用户 CA 签发（`--ssh-user-ca-key` Secret）。
+  持有该私钥的人可以签发任意 principal，因此请像保护 `ca.key` 一样保护它：
+  放在 Secret 中，不要提交到 git 的 values 文件里；轮换时让新旧公钥在
+  `TrustedUserCAKeys` 中重叠一段时间。
+- SSH 证书默认 1 小时有效，只授予 `permit-pty`。Broker 策略默认拒绝，并按
+  principal 逐个判断。私钥由客户端生成，永远不会离开 session 目录。
+- SSH 连接复用默认关闭，需要显式 `sagax ssh --mux`。master 存活期间，证书过期
+  不会影响这条已认证的连接。`--mux-persist` 上限为 5 分钟，生成的配置会使用
+  `ServerAliveInterval`/`ServerAliveCountMax`，网络路径断开时 master 会自行退出，
+  不会留下僵尸 socket。
+- 只有带 `OU=agent` 的证书才能上报 SSH 目标，且目标名必须以
+  `<cluster_name>/` 开头。这可以防止已登录用户劫持其他集群的 host key。
+- CLI 会固定 Agent 上报的 host key；host key 变化时 `StrictHostKeyChecking yes`
+  会拒绝连接，请排查原因，不要绕过检查。
 - `sagax skill install --scope user` 会写 `~/.codex/skills/sagax/`；如不希望
   修改 `~/.codex`，请使用默认的 `--scope project`。
 - `sagax instructions --write --scope user` 会写 `~/.codex/AGENTS.md`；项目内

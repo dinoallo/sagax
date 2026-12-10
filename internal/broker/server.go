@@ -20,6 +20,7 @@ import (
 
 	"github.com/dinoallo/sagax/internal/api"
 	"github.com/dinoallo/sagax/internal/identity"
+	"github.com/dinoallo/sagax/internal/sshca"
 )
 
 // Config configures the mTLS broker.
@@ -43,6 +44,20 @@ type Config struct {
 	// Enroll enables POST /v1/enroll, which exchanges a one-time token or a
 	// Kubernetes ServiceAccount token for a short-lived client certificate.
 	Enroll EnrollmentConfig
+	// SSH enables SSH target discovery and short-lived OpenSSH user
+	// certificate signing.
+	SSH SSHConfig
+}
+
+// SSHConfig configures the SSH user certificate authority and authorization
+// policy. It requires mTLS; SSH signing is never available in insecure mode.
+type SSHConfig struct {
+	Enabled       bool
+	UserCAKeyFile string
+	// CertTTL is the lifetime of issued SSH user certificates.
+	CertTTL time.Duration
+	// PolicyFile maps enrolled subjects to targets and principals.
+	PolicyFile string
 }
 
 // EnrollmentConfig configures certificate enrollment.
@@ -76,6 +91,8 @@ type Server struct {
 	issuer      *identity.Issuer
 	tokens      *identity.TokenStore
 	k8sAuth     *identity.KubernetesAuthenticator
+	sshCA       *sshca.CA
+	sshPolicy   *sshca.Policy
 }
 
 // New builds a broker server and loads its optional state file.
@@ -148,6 +165,34 @@ func New(cfg Config) (*Server, error) {
 		cfg.Logger.Printf("certificate enrollment enabled (client certificate TTL %s, token file %t, kubernetes %t)",
 			issuer.TTL(), tokens != nil, k8sAuth != nil)
 	}
+	var (
+		sshCA     *sshca.CA
+		sshPolicy *sshca.Policy
+	)
+	if cfg.SSH.Enabled {
+		if cfg.Insecure {
+			return nil, fmt.Errorf("--ssh cannot be combined with --insecure: SSH signing requires mTLS")
+		}
+		if cfg.SSH.UserCAKeyFile == "" {
+			return nil, fmt.Errorf("--ssh requires --ssh-user-ca-key")
+		}
+		if cfg.SSH.PolicyFile == "" {
+			return nil, fmt.Errorf("--ssh requires --ssh-policy-file")
+		}
+		caKeyPEM, err := os.ReadFile(cfg.SSH.UserCAKeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("read SSH user CA key: %w", err)
+		}
+		sshCA, err = sshca.New(caKeyPEM, cfg.SSH.CertTTL)
+		if err != nil {
+			return nil, fmt.Errorf("load SSH user CA: %w", err)
+		}
+		sshPolicy, err = sshca.LoadPolicy(cfg.SSH.PolicyFile)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Logger.Printf("SSH certificate signing enabled (cert TTL %s, policy %s)", sshCA.TTL(), cfg.SSH.PolicyFile)
+	}
 	reg, err := NewRegistry(cfg.StaleAfter, cfg.OfflineAfter, cfg.StateFile, cfg.Logger)
 	if err != nil {
 		return nil, err
@@ -161,6 +206,8 @@ func New(cfg Config) (*Server, error) {
 		issuer:      issuer,
 		tokens:      tokens,
 		k8sAuth:     k8sAuth,
+		sshCA:       sshCA,
+		sshPolicy:   sshPolicy,
 	}
 	s.httpServer = &http.Server{
 		Addr:              cfg.Listen,
@@ -249,6 +296,10 @@ func (s *Server) Handler() http.Handler {
 	if s.enrollmentEnabled() {
 		mux.HandleFunc(api.PathEnroll, s.handleEnroll)
 	}
+	if s.sshEnabled() {
+		mux.HandleFunc(api.PathSSHTargets, s.handleSSHTargets)
+		mux.HandleFunc(api.PathSSHSign, s.handleSSHSign)
+	}
 	return s.requireClientCert(mux)
 }
 
@@ -276,6 +327,8 @@ func (s *Server) isEnrollPath(path string) bool {
 }
 
 func (s *Server) enrollmentEnabled() bool { return s.issuer != nil }
+
+func (s *Server) sshEnabled() bool { return s.sshCA != nil }
 
 // handleEnroll exchanges an enrollment credential for a short-lived client
 // certificate. Authentication happens in this order: an existing verified
@@ -318,12 +371,15 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, api.Error{Error: api.ErrorUnauthorized, Message: err.Error(), HealthyClusters: []string{}})
 		return
 	}
-	subject := strings.TrimSpace(req.Subject)
+	// The enrollment credential defines the subject. Do not let the CSR
+	// choose it, otherwise a token minted for one user could issue a
+	// certificate for another common name.
+	subject := strings.TrimSpace(ident.Subject)
+	if subject == "" {
+		subject = strings.TrimSpace(req.Subject)
+	}
 	if subject == "" {
 		subject = csr.Subject.CommonName
-	}
-	if ident.Method == identity.MethodRenewal {
-		subject = ident.Subject
 	}
 	now := time.Now().UTC()
 	certPEM, expiresAt, err := s.issuer.Issue(csr, subject, now)
@@ -486,6 +542,16 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, api.Error{Error: api.ErrorInvalidKubeconfig, Message: reason, HealthyClusters: []string{}})
 		return
 	}
+	if reason := validateSSHTargets(&req); reason != "" {
+		writeError(w, http.StatusBadRequest, api.Error{Error: api.ErrorInvalidRequest, Message: reason, HealthyClusters: []string{}})
+		return
+	}
+	if len(req.SSHTargets) > 0 {
+		if !identity.IsAgentCert(s.peerCertificate(r)) {
+			writeError(w, http.StatusForbidden, api.Error{Error: api.ErrorSSHAgentIdentity, Message: "reporting SSH targets requires an agent client certificate (OU=agent)", HealthyClusters: []string{}})
+			return
+		}
+	}
 	now := time.Now().UTC()
 	rec, uidChanged := s.reg.Upsert(req, now)
 	s.logger.Printf("heartbeat cluster=%s uid=%s status=%s kubeconfig=%t uid_changed=%t", rec.ClusterName, rec.ClusterUID, rec.Status, req.Kubeconfig != "", uidChanged)
@@ -593,6 +659,9 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 func writeError(w http.ResponseWriter, status int, e api.Error) {
 	if e.HealthyClusters == nil {
 		e.HealthyClusters = []string{}
+	}
+	if e.HealthyTargets == nil {
+		e.HealthyTargets = []string{}
 	}
 	writeJSON(w, status, e)
 }

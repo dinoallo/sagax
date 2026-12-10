@@ -91,3 +91,25 @@ Name of the ServiceAccount used by the broker pods.
 {{- default "default" .Values.serviceAccount.name }}
 {{- end }}
 {{- end }}
+
+{{/*
+Name of the Secret holding the OpenSSH user CA key.
+*/}}
+{{- define "sagax-broker.sshCASecretName" -}}
+{{- if .Values.ssh.userCAKeySecret -}}
+{{- .Values.ssh.userCAKeySecret -}}
+{{- else -}}
+{{- printf "%s-ssh-ca" (include "sagax-broker.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+Name of the ConfigMap holding the SSH policy.
+*/}}
+{{- define "sagax-broker.sshPolicyConfigMapName" -}}
+{{- if .Values.ssh.policyConfigMap -}}
+{{- .Values.ssh.policyConfigMap -}}
+{{- else -}}
+{{- printf "%s-ssh-policy" (include "sagax-broker.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+{{- end }}

@@ -148,6 +148,11 @@ docker run -d --name sagax-broker --network host \
   --stale-after 60s --offline-after 300s
 ```
 
+For SSH signing, add `--ssh --ssh-user-ca-key /certs/ssh_user_ca
+--ssh-policy-file /state/ssh-policy.json` and put the OpenSSH user CA in
+`deploy/certs/out` and the policy in `deploy/runtime`. `scripts/run-broker.sh`
+enables this with `SSH_ENABLED=true`.
+
 Or run the binary directly:
 
 ```bash
@@ -368,6 +373,11 @@ certificates with the CA key, and at least one authentication method:
 With Helm, use `enrollment.enabled=true` together with
 `enrollment.kubernetes.enabled=true` and/or `enrollment.tokenSecret`.
 
+The enrollment credential determines the issued common name: a token's
+`--subject`, or the ServiceAccount username returned by TokenReview. The CSR
+common name is not trusted, so a token minted for `alice` cannot issue a
+certificate for another CN.
+
 ### One-time tokens (token file)
 
 `sagax token new` prints the token once and writes only its SHA-256 to the
@@ -437,6 +447,140 @@ a smaller window.
 certificate, or a broker `401`. The CLI prints a `sagax login` command with
 the broker URL; agents should ask the operator for a token instead of
 retrying.
+
+## SSH access to nodes
+
+Sagax can also distribute short-lived **OpenSSH user certificates** for the
+Kubernetes nodes themselves. The flow is the same as for kubeconfigs: a
+node-side agent reports the target and its host key, the broker signs a
+per-session public key, and the CLI keeps the private key locally. No private
+key or `authorized_keys` entry is distributed to the nodes.
+
+### 1. Create an SSH user CA
+
+`deploy/certs/gen-certs.sh` now generates an ed25519 OpenSSH user CA as
+`ssh_user_ca` / `ssh_user_ca.pub` when `ssh-keygen` is available. The private
+key belongs to the broker; the public key belongs in `sshd` on every node:
+
+```text
+# /etc/ssh/sshd_config.d/sagax.conf on every node
+TrustedUserCAKeys /etc/ssh/sagax_user_ca.pub
+
+# Optional defense in depth: restrict which certificate principals may log
+# in as each OS user. Without it, the certificate principal must equal the
+# login user (for example root).
+AuthorizedPrincipalsFile /etc/ssh/sagax_principals/%u
+```
+
+```bash
+sudo install -m 0644 ssh_user_ca.pub /etc/ssh/sagax_user_ca.pub
+sudo systemctl restart sshd
+```
+
+`PermitRootLogin prohibit-password` (the usual default) is enough for
+certificate authentication; `yes` also works. If `sshd` runs with `UsePAM no`,
+make sure the target account is not password-locked, because sshd rejects a
+locked account before it evaluates the certificate. With the common
+`UsePAM yes` setup, certificate login works even when the account password is
+locked.
+
+The agent certificate that reports SSH targets must carry `OU=agent`.
+`gen-certs.sh` now generates it that way; if you use existing `agent.crt`
+files without that marker, regenerate them before enabling SSH, because the
+broker rejects SSH target heartbeats from user certificates.
+
+### 2. Configure the broker
+
+Enable SSH signing and mount the user CA plus an authorization policy. The
+policy is deny by default: a rule must match the certificate subject, the
+target name, and the login principal. Subjects are the `CN` of the enrolled
+client certificate (for example `alice`), or the ServiceAccount username when
+enrollment uses Kubernetes TokenReview. If you keep a static break-glass
+certificate, add its CN as its own subject rule; do not share one CN between
+people.
+
+```json
+{
+  "rules": [
+    { "subjects": ["alice"], "targets": ["a/*"], "principals": ["root"] },
+    { "subjects": ["system:serviceaccount:sagax-system:ops"], "targets": ["*"], "principals": ["root"] }
+  ]
+}
+```
+
+```bash
+helm upgrade --install sagax-broker deploy/helm/sagax-broker \
+  --namespace sagax-system --create-namespace \
+  --set-file tls.ca="$CERT_DIR/ca.crt" \
+  --set-file tls.cert="$CERT_DIR/broker.crt" \
+  --set-file tls.key="$CERT_DIR/broker.key" \
+  --set ssh.enabled=true \
+  --set-file ssh.userCA="$CERT_DIR/ssh_user_ca" \
+  --set-file ssh.policy=ssh-policy.json
+```
+
+`ssh.userCAKeySecret` and `ssh.policyConfigMap` can point at existing
+Secret/ConfigMap objects instead of inline values. SSH signing requires mTLS
+and is rejected in `--insecure` mode. The broker state file now also stores
+SSH targets; state files from version 1 are still accepted.
+
+### 3. Enable the node agent DaemonSet
+
+Install the agent chart with `ssh.enabled=true`. In addition to the cluster
+agent Deployment, the chart renders a DaemonSet that runs `sagax-agent
+--ssh-only` on every node, mounts `/etc/ssh/ssh_host_ed25519_key.pub`
+read-only, and reports the node name, `status.hostIP`, SSH port, and login
+users. It does not mount a service account token and does not mint a
+kubeconfig.
+
+```bash
+helm upgrade --install sagax-agent deploy/helm/sagax-agent \
+  --namespace sagax-system --create-namespace \
+  --set broker.url=https://192.168.128.103:8443 \
+  --set cluster.name=a \
+  --set cluster.uid="$CLUSTER_UID" \
+  --set cluster.apiServer=https://192.168.129.28:6443 \
+  --set-file tls.ca="$CERT_DIR/ca.crt" \
+  --set-file tls.cert="$CERT_DIR/agent.crt" \
+  --set-file tls.key="$CERT_DIR/agent.key" \
+  --set ssh.enabled=true
+```
+
+The DaemonSet defaults to the chart-wide scheduling settings. To run on
+control-plane nodes with a taint, add `--set 'ssh.tolerations[0].key=...'` or
+set `ssh.tolerations` in a values file.
+
+### 4. Use it
+
+```bash
+sagax ssh ls --json
+sagax ssh a/node-1 --user root -- hostname
+export SAGAX_SSH_CONFIG="$(sagax ssh use a/node-1 --user root)"
+ssh -F "$SAGAX_SSH_CONFIG" a/node-1
+```
+
+Connection multiplexing is opt-in: `sagax ssh <target> --mux` reuses one
+authenticated connection for repeated commands. It keeps an idle master for at
+most 5 minutes (`--mux-persist`), and while that master is alive certificate
+expiry does not affect new channels; the config also uses `ServerAliveInterval`
+so a broken network path tears the master down.
+
+The CLI writes `/tmp/sagax-<session>-ssh-<target>/` with a per-session
+ed25519 key, the signed `-cert.pub`, a `known_hosts` entry pinned to the
+reported host key, and an `ssh_config` that disables password authentication.
+`sagax ssh` exits with code `3` when the target is stale/offline or has no
+host key, and with code `5` when the broker policy denies the request.
+
+### SSH API
+
+- `GET /v1/ssh/targets` returns discovery records without private material.
+  Each target has its own `status`, `last_seen_at`, `host`, `port`, `users`,
+  and `host_key`.
+- `POST /v1/ssh/sign` takes `{target, public_key, principals}` and returns an
+  OpenSSH user certificate, the CA public key, the allowed principals, and the
+  expiry. Only ed25519 public keys are accepted; the server never receives a
+  private key. Principals are intersected with the target's `users` list and
+  the policy, so a client cannot request arbitrary users.
 
 ## Agent credential modes
 
@@ -542,10 +686,14 @@ certificate signing request:
 
 ```json
 {
-  "csr_pem": "-----BEGIN CERTIFICATE REQUEST-----\n...\n-----END CERTIFICATE REQUEST-----\n",
-  "subject": "alice"
+  "csr_pem": "-----BEGIN CERTIFICATE REQUEST-----\n...\n-----END CERTIFICATE REQUEST-----\n"
 }
 ```
+
+The enrollment credential determines the subject: a token's `--subject`, or
+the ServiceAccount username from TokenReview. The CSR common name is not
+trusted, so a token minted for `alice` cannot issue a certificate for another
+CN.
 
 Authentication, tried in this order:
 
@@ -670,6 +818,25 @@ Returns a JSON array of discovery records without kubeconfig contents:
 - Issued client certificates are client-auth-only, non-CA, carry the
   `OU=enrolled` marker, and cannot be used to renew outside the last third of
   their lifetime. Renewal cannot change the subject.
+- SSH user certificates are signed by a dedicated OpenSSH user CA (the
+  `--ssh-user-ca-key` Secret). Anyone with that key can mint any principal, so
+  protect it like `ca.key`; keep it in a Secret, never in a values file in
+  git, and rotate it by overlapping the old and new public keys in
+  `TrustedUserCAKeys`.
+- SSH certificates default to a one-hour lifetime and grant only `permit-pty`.
+  The broker policy is deny by default and is evaluated per principal. The
+  private key is generated client-side and never leaves the session directory.
+- SSH connection multiplexing is opt-in (`sagax ssh --mux`). While a master is
+  alive, certificate expiry does not affect that authenticated connection.
+  `--mux-persist` is capped at 5 minutes and the generated config uses
+  `ServerAliveInterval`/`ServerAliveCountMax`, so a broken network path tears
+  the master down instead of leaving a stale socket.
+- Only certificates with `OU=agent` may report SSH targets, and target names
+  must start with `<cluster_name>/`. This prevents an enrolled user from
+  hijacking another cluster's host key.
+- The CLI pins the host key reported by the agent. A changed host key is
+  rejected by `StrictHostKeyChecking yes`; investigate it instead of bypassing
+  the check.
 - `sagax skill install --scope user` writes to `~/.codex/skills/sagax/`; use
   `--scope project` (the default) if you do not want to modify `~/.codex`.
 - `sagax instructions --write --scope user` writes to `~/.codex/AGENTS.md`;
@@ -704,6 +871,10 @@ The script verifies:
 4. **Cluster rebuild**: redeploying with the same `cluster_name` and a new
    `cluster_uid`/kubeconfig updates the UID and credentials; a new session gets
    the new kubeconfig.
+
+When SSH is enabled, also check `sagax ssh ls --json` and run one command on a
+node as `root`; a policy denial should exit with code `5`, and a stopped node
+agent should produce `ssh_target_unavailable` with exit code `3`.
 
 ## Roadmap
 
