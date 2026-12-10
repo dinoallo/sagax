@@ -130,7 +130,9 @@ func (s *Server) handleSSHSign(w http.ResponseWriter, r *http.Request) {
 	}
 	allowed := make([]string, 0, len(principals))
 	for _, principal := range principals {
-		if !containsString(target.Users, principal) && !(len(target.Users) == 0 && principal == "root") {
+		// A target that reports no users offers root implicitly.
+		offered := containsString(target.Users, principal) || (len(target.Users) == 0 && principal == "root")
+		if !offered {
 			writeError(w, http.StatusBadRequest, api.Error{
 				Error:   api.ErrorInvalidRequest,
 				Message: fmt.Sprintf("target '%s' does not offer principal %q", target.Name, principal),

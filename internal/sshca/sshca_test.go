@@ -65,10 +65,10 @@ func TestSignIssuesUserCertificate(t *testing.T) {
 	if cert.ValidBefore != uint64(now.Add(time.Hour).Unix()) {
 		t.Fatalf("unexpected valid before: %d", cert.ValidBefore)
 	}
-	if _, ok := cert.Permissions.Extensions["permit-pty"]; !ok {
+	if _, ok := cert.Extensions["permit-pty"]; !ok {
 		t.Fatalf("permit-pty extension missing")
 	}
-	if _, ok := cert.Permissions.Extensions["permit-port-forwarding"]; ok {
+	if _, ok := cert.Extensions["permit-port-forwarding"]; ok {
 		t.Fatalf("port forwarding must not be granted")
 	}
 	line := CertificateLine(cert)
