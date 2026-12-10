@@ -21,9 +21,11 @@ const (
 )
 
 // defaultRuleSubcommands are the network-facing sagax subcommands covered by
-// the generated rule. `login` is deliberately excluded: it is an interactive
-// enrollment step and should keep its normal approval prompt.
-var defaultRuleSubcommands = []string{"ls", "discover", "status", "use", "exec"}
+// the generated rule. `ssh` is included so node access needs no per-call
+// approval once the user has installed the rule. `login` is deliberately
+// excluded: it is an interactive enrollment step and should keep its normal
+// approval prompt.
+var defaultRuleSubcommands = []string{"ls", "discover", "status", "use", "exec", "ssh"}
 
 var ruleSubcommandRE = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
 

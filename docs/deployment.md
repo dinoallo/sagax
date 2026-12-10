@@ -848,9 +848,9 @@ Returns a JSON array of discovery records without kubeconfig contents:
   use `--scope project` for a repository-local `AGENTS.md`.
 - `sagax rules install --scope user` writes `~/.codex/rules/sagax.rules` and
   allows the listed `sagax` subcommands (default: `ls`, `discover`, `status`,
-  `use`, `exec`) to run outside the sandbox without prompting. Review the rule
-  with `sagax rules print`; use `--scope project` for a repository-local rule
-  or `--decision prompt` to keep a per-call confirmation.
+  `use`, `exec`, `ssh`) to run outside the sandbox without prompting. Review
+  the rule with `sagax rules print`; use `--scope project` for a
+  repository-local rule or `--decision prompt` to keep a per-call confirmation.
 
 ## Acceptance
 

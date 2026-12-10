@@ -335,13 +335,13 @@ sagax rules install --scope user     # default: $CODEX_HOME/rules/sagax.rules
 sagax rules install --scope project  # ./.codex/rules/sagax.rules
 ```
 
-The default rule covers `ls`, `discover`, `status`, `use`, and `exec`:
+The default rule covers `ls`, `discover`, `status`, `use`, `exec`, and `ssh`:
 
 ```python
 prefix_rule(
-    pattern = ["sagax", ["discover", "exec", "ls", "status", "use"]],
+    pattern = ["sagax", ["discover", "exec", "ls", "ssh", "status", "use"]],
     decision = "allow",
-    justification = "Allow sagax commands outside the sandbox without prompting: discover, exec, ls, status, use",
+    justification = "Allow sagax commands outside the sandbox without prompting: discover, exec, ls, ssh, status, use",
 )
 ```
 
@@ -359,11 +359,14 @@ codex execpolicy check --pretty \
   Codex loads project rules only when the project `.codex` layer is trusted.
 - `allow` means matching commands run outside the sandbox without prompting.
   `sagax exec` runs arbitrary `kubectl` commands with cluster-admin credentials,
-  so review the rule first. Use `--decision prompt` to keep a per-call
-  confirmation, or `--subcommands` to narrow the prefix.
+  and `sagax ssh` runs commands on cluster nodes, so review the rule first. Use
+  `--decision prompt` to keep a per-call confirmation, or `--subcommands` to
+  narrow the prefix.
 - The rule matches the command prefix as invoked. Keep global flags after the
   subcommand (`sagax ls --json`, not `sagax --config ... ls`) so the prefix
-  still matches.
+  still matches. The rule covers only the `sagax` executable: a plain
+  `ssh -F "$SAGAX_SSH_CONFIG"` call still needs its own approval, so prefer
+  `sagax ssh <target>` inside Codex.
 - Re-running `sagax rules install` replaces only the marked block; other rules
   in the same file are preserved. Delete the block to remove the rule.
 

@@ -767,8 +767,8 @@ ServiceAccount 用户名。CSR 里的 CN 不会被信任，因此为 `alice` 签
 - `sagax instructions --write --scope user` 会写 `~/.codex/AGENTS.md`；项目内
   使用请用 `--scope project`。
 - `sagax rules install --scope user` 会写 `~/.codex/rules/sagax.rules`，允许列出的
-  `sagax` 子命令（默认 `ls`、`discover`、`status`、`use`、`exec`）在沙箱外运行且不再
-  提示。安装前用 `sagax rules print` 检查；项目内使用 `--scope project`，或用
+  `sagax` 子命令（默认 `ls`、`discover`、`status`、`use`、`exec`、`ssh`）在沙箱外运行
+  且不再提示。安装前用 `sagax rules print` 检查；项目内使用 `--scope project`，或用
   `--decision prompt` 保留逐次确认。
 
 ## 验收标准

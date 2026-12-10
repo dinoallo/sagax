@@ -302,13 +302,13 @@ sagax rules install --scope user     # 默认：$CODEX_HOME/rules/sagax.rules
 sagax rules install --scope project  # ./.codex/rules/sagax.rules
 ```
 
-默认规则覆盖 `ls`、`discover`、`status`、`use` 和 `exec`：
+默认规则覆盖 `ls`、`discover`、`status`、`use`、`exec` 和 `ssh`：
 
 ```python
 prefix_rule(
-    pattern = ["sagax", ["discover", "exec", "ls", "status", "use"]],
+    pattern = ["sagax", ["discover", "exec", "ls", "ssh", "status", "use"]],
     decision = "allow",
-    justification = "Allow sagax commands outside the sandbox without prompting: discover, exec, ls, status, use",
+    justification = "Allow sagax commands outside the sandbox without prompting: discover, exec, ls, ssh, status, use",
 )
 ```
 
@@ -325,10 +325,13 @@ codex execpolicy check --pretty \
 - `--scope project` 写入当前目录的 `.codex/rules/sagax.rules`。Codex 只在项目
   `.codex` 层被信任时才加载项目规则。
 - `allow` 表示匹配的命令会在沙箱外运行且不再提示。`sagax exec` 会用
-  cluster-admin 凭据执行任意 `kubectl` 命令，所以安装前请先检查规则。可以用
-  `--decision prompt` 保留逐次确认，或用 `--subcommands` 缩小前缀范围。
+  cluster-admin 凭据执行任意 `kubectl` 命令，`sagax ssh` 会在集群节点上执行命令，
+  所以安装前请先检查规则。可以用 `--decision prompt` 保留逐次确认，或用
+  `--subcommands` 缩小前缀范围。
 - 规则按实际调用的命令前缀匹配。请把全局 flag 放在子命令之后
   （`sagax ls --json`，而不是 `sagax --config ... ls`），否则前缀匹配不上。
+  规则只覆盖 `sagax` 可执行文件：直接执行 `ssh -F "$SAGAX_SSH_CONFIG"` 仍需
+  单独审批，因此在 Codex 里优先使用 `sagax ssh <target>`。
 - 重复执行 `sagax rules install` 只会替换标记块，同一文件里的其他规则会保留。
   删除标记块即可移除该规则。
 

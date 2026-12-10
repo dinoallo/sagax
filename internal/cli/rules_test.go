@@ -19,9 +19,9 @@ func TestRulesPrintAndInstallUserScope(t *testing.T) {
 		t.Fatalf("rules print exit %d: %s", code, stderr.String())
 	}
 	want := `prefix_rule(
-    pattern = ["sagax", ["discover", "exec", "ls", "status", "use"]],
+    pattern = ["sagax", ["discover", "exec", "ls", "ssh", "status", "use"]],
     decision = "allow",
-    justification = "Allow sagax commands outside the sandbox without prompting: discover, exec, ls, status, use",
+    justification = "Allow sagax commands outside the sandbox without prompting: discover, exec, ls, ssh, status, use",
 )`
 	if got := strings.TrimSpace(stdout.String()); got != want {
 		t.Fatalf("rules print mismatch\n got: %s\nwant: %s", got, want)
@@ -41,7 +41,7 @@ func TestRulesPrintAndInstallUserScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	content := string(data)
-	for _, want := range []string{rulesBegin, rulesEnd, `pattern = ["sagax", ["discover", "exec", "ls", "status", "use"]]`, `decision = "allow"`} {
+	for _, want := range []string{rulesBegin, rulesEnd, `pattern = ["sagax", ["discover", "exec", "ls", "ssh", "status", "use"]]`, `decision = "allow"`} {
 		if !strings.Contains(content, want) {
 			t.Fatalf("installed rules missing %q:\n%s", want, content)
 		}

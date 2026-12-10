@@ -211,6 +211,9 @@ sagax rules install --scope user
 ```
 
 Restart Codex after installing. The default rule covers `ls`, `discover`,
-`status`, `use`, and `exec`; it does not cover `login`. Use `sagax rules install
---scope project` only when the project `.codex` layer is trusted, and review the
-rule first because `allow` also covers `sagax exec` (arbitrary `kubectl`).
+`status`, `use`, `exec`, and `ssh`; it does not cover `login`. The rule matches
+the `sagax` executable only, so a plain `ssh -F "$SAGAX_SSH_CONFIG"` call still
+needs its own approval; prefer `sagax ssh <target>` in a Codex session. Use
+`sagax rules install --scope project` only when the project `.codex` layer is
+trusted, and review the rule first because `allow` also covers `sagax exec`
+(arbitrary `kubectl`) and `sagax ssh` (a shell on cluster nodes).
