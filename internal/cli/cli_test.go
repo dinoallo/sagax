@@ -332,3 +332,166 @@ func TestSessionIDFallsBackToCodexSession(t *testing.T) {
 		t.Fatalf("session id %q, want explicit", sid)
 	}
 }
+
+func TestExecStdinAndStdoutFiles(t *testing.T) {
+	dir := t.TempDir()
+	bundle, err := testutil.Generate(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := broker.New(broker.Config{
+		CAFile:        bundle.CAFile,
+		CertFile:      bundle.BrokerCertFile,
+		KeyFile:       bundle.BrokerKeyFile,
+		StaleAfter:    time.Second,
+		OfflineAfter:  2 * time.Second,
+		SweepInterval: 100 * time.Millisecond,
+		Logger:        log.New(io.Discard, "", 0),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	go func() { _ = srv.Serve(ln) }()
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+	}()
+	client, err := brokerclient.New(brokerclient.Config{
+		BaseURL:  "https://" + ln.Addr().String(),
+		CAFile:   bundle.CAFile,
+		CertFile: bundle.ClientCertFile,
+		KeyFile:  bundle.ClientKeyFile,
+		Timeout:  time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Heartbeat(context.Background(), api.HeartbeatRequest{
+		ClusterName: "a", ClusterUID: "uid-a", Kubeconfig: "apiVersion: v1\nkind: Config\n",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("SAGAX_SESSION_ID", "exec-io-test")
+	base := []string{
+		"--broker-url", "https://" + ln.Addr().String(),
+		"--ca", bundle.CAFile,
+		"--cert", bundle.ClientCertFile,
+		"--key", bundle.ClientKeyFile,
+	}
+
+	work := t.TempDir()
+	inPath := filepath.Join(work, "in.txt")
+	if err := os.WriteFile(inPath, []byte("hello from stdin\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Flags after <cluster>.
+	outAfter := filepath.Join(work, "out-after.txt")
+	var stdout, stderr bytes.Buffer
+	args := append(append([]string{}, base...),
+		"exec", "a", "--stdin-file", inPath, "--stdout-file", outAfter,
+		"--", "/bin/sh", "-c", "cat",
+	)
+	if code := Run(context.Background(), args, &stdout, &stderr); code != ExitSuccess {
+		t.Fatalf("exec after-cluster flags exit %d: %s", code, stderr.String())
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("real stdout should be empty when --stdout-file is set, got %q", stdout.String())
+	}
+	got, err := os.ReadFile(outAfter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "hello from stdin\n" {
+		t.Fatalf("stdout file = %q, want %q", string(got), "hello from stdin\n")
+	}
+
+	// Flags before <cluster>, plus non-zero exit code pass-through.
+	outBefore := filepath.Join(work, "out-before.txt")
+	stdout.Reset()
+	stderr.Reset()
+	args = append(append([]string{}, base...),
+		"exec", "--stdin-file", inPath, "--stdout-file", outBefore, "a",
+		"--", "/bin/sh", "-c", "cat; exit 7",
+	)
+	if code := Run(context.Background(), args, &stdout, &stderr); code != 7 {
+		t.Fatalf("exec before-cluster flags exit %d, want 7: %s", code, stderr.String())
+	}
+	got, err = os.ReadFile(outBefore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "hello from stdin\n" {
+		t.Fatalf("stdout file = %q, want %q", string(got), "hello from stdin\n")
+	}
+
+	// Broker failure keeps JSON error on real stdout and must not create --stdout-file.
+	outMissing := filepath.Join(work, "should-not-exist.txt")
+	stdout.Reset()
+	stderr.Reset()
+	args = append(append([]string{}, base...),
+		"exec", "missing", "--stdout-file", outMissing, "--", "/bin/sh", "-c", "echo hi",
+	)
+	if code := Run(context.Background(), args, &stdout, &stderr); code != ExitClusterNotFound {
+		t.Fatalf("missing cluster exit %d, want %d: %s", code, ExitClusterNotFound, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "cluster_not_found") {
+		t.Fatalf("expected error JSON on real stdout, got %q", stdout.String())
+	}
+	if _, err := os.Stat(outMissing); !os.IsNotExist(err) {
+		t.Fatalf("--stdout-file should not be created on broker error, stat err=%v", err)
+	}
+
+	// Invalid local paths fail cleanly.
+	cases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{
+			name: "missing stdin",
+			args: []string{"exec", "a", "--stdin-file", filepath.Join(work, "nope"), "--", "true"},
+			want: "open --stdin-file",
+		},
+		{
+			name: "directory stdin",
+			args: []string{"exec", "a", "--stdin-file", work, "--", "true"},
+			want: "is a directory",
+		},
+		{
+			name: "same stdin and stdout",
+			args: []string{"exec", "a", "--stdin-file", inPath, "--stdout-file", inPath, "--", "true"},
+			want: "same file",
+		},
+		{
+			name: "empty stdin flag",
+			args: []string{"exec", "a", "--stdin-file=", "--", "true"},
+			want: "non-empty path",
+		},
+		{
+			name: "empty stdout flag",
+			args: []string{"exec", "a", "--stdout-file=", "--", "true"},
+			want: "non-empty path",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, errBuf bytes.Buffer
+			full := append(append([]string{}, base...), tc.args...)
+			if code := Run(context.Background(), full, &out, &errBuf); code != ExitGeneral {
+				t.Fatalf("exit %d, want %d (stderr=%s)", code, ExitGeneral, errBuf.String())
+			}
+			if !strings.Contains(errBuf.String(), tc.want) {
+				t.Fatalf("stderr %q does not contain %q", errBuf.String(), tc.want)
+			}
+		})
+	}
+}

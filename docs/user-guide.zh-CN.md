@@ -75,14 +75,18 @@ token 不内嵌 CA 指纹。`sagax token new --ca ca.crt` 生成的 token 内嵌
    可用。
 2. **按名称选择集群。**
 3. **执行命令。** `sagax exec <cluster> -- <command>` 会把 session 的
-   `KUBECONFIG` 注入到一个子进程。要在同一个 shell 中执行多条命令，可以 export
+   `KUBECONFIG` 注入到一个子进程。需要本地文件输入或输出时，用 `--stdin-file`
+   和 `--stdout-file` 替代 shell 的 `<` / `>` 重定向。在 Codex session 中请始终
+   使用 `sagax exec`；在普通交互终端里，也可以 export
    `sagax use <cluster> --print-path` 打印的路径。
 
 ```bash
 sagax ls --json
 sagax exec a -- kubectl get nodes
+sagax exec a --stdin-file /tmp/manifest.yaml -- kubectl apply -f -
+sagax exec a --stdout-file /tmp/pods.json -- kubectl get pods -A -o json
 
-# 在同一个 shell 中对同一集群执行多条命令
+# 仅限普通交互终端（在 Codex 中请避免，会破坏 prefix-rule 匹配）：
 export KUBECONFIG="$(sagax use a --print-path)"
 kubectl get pods -A
 ```
@@ -110,10 +114,18 @@ sagax ssh ls --json
 # 在节点上执行一条命令。
 sagax ssh a/node-1 --user root -- hostname
 
+# 不使用 `<` / `>` 重定向，直接向远端命令喂入本地文件或保存远端 stdout。
+sagax ssh a/node-1 --user root --stdin-file /tmp/image.tar -- ctr -n k8s.io images import -
+sagax ssh a/node-1 --user root --stdout-file /tmp/kubelet.log -- journalctl -u kubelet -n 200
+
+# 在本机与节点之间复制文件或目录。
+sagax ssh cp --user root /tmp/app.tar a/node-1:/tmp/app.tar
+sagax ssh cp --user root -r a/node-1:/var/log/app /tmp/app-logs
+
 # 探测节点的 OS 级健康状况，不改动节点上的任何东西。
 sagax ssh a/node-1 --user root --check
 
-# 在同一个 shell 中复用同一份隔离的 SSH 配置。
+# 仅限普通交互终端（在 Codex 中请避免，会破坏 prefix-rule 匹配）：
 export SAGAX_SSH_CONFIG="$(sagax ssh use a/node-1 --user root)"
 ssh -F "$SAGAX_SSH_CONFIG" a/node-1
 ```
@@ -179,12 +191,28 @@ sagax ssh a/node-1 --user root --check --json   # stdout 不是 TTY 时的默认
 `--check-timeout`（默认 `60s`）限制整个探测的时间。PID 1 冻结的节点仍然可能
 接受登录，但 PAM 可能先卡住几十秒，所以默认值远高于正常的登录时间。
 
+### 复制文件（`sagax ssh cp`）
+
+`sagax ssh cp` 复用同一份 session 密钥、短期证书、固定 host key 和可选的
+`--mux` 连接，在本机和已注册的 SSH 目标之间复制文件：
+
+```bash
+sagax ssh cp --user root /tmp/image.tar a/node-1:/tmp/image.tar
+sagax ssh cp --user root -r a/node-1:/var/log/app /tmp/app-logs
+```
+
+源路径和目标路径中必须有且仅有一侧是远端目标（`<target>:<remote-path>`），
+另一侧是本地路径（如果相对本地文件名包含 `:`，请加 `./` 前缀）。复制目录加
+`-r`（或 `--recursive`）；如果精简节点缺少 `sftp-server`，可以加 `-O` 使用
+传统 SCP 协议。由于 `cp` 是 `sagax ssh` 的子命令，它天然命中内置的 Codex
+`ssh` 前缀规则。
+
 ### 访问 stale 的目标
 
 目标的心跳是 `stale` 或 `offline` 时，`sagax ssh` 会拒绝连接，因为节点可能已经
 被销毁。节点恢复场景下情况可能相反：节点上的 Agent 已经挂了，而 `sshd` 仍然在
-响应。这时在 `ssh use`、`ssh <target>` 或 `--check` 后加上 `--allow-stale`
-强制尝试：
+响应。这时在 `ssh use`、`ssh cp`、`ssh <target>` 或 `--check` 后加上
+`--allow-stale` 强制尝试：
 
 ```bash
 sagax ssh a/node-1 --user root --allow-stale -- systemctl status kubelet
@@ -210,10 +238,11 @@ Broker 会为 stale 的目标签发证书，并在日志里记录 `allow_stale=t
 | `sagax discover [--json]` | `ls` 的别名 |
 | `sagax status [--json]` | 一次输出 Broker URL、配置路径、身份有效期、集群列表和健康汇总 |
 | `sagax use <cluster> [--print-path]` | 校验集群 `healthy`，写入 `/tmp/sagax-<session>-<cluster>/kubeconfig`（`0600`），打印路径 |
-| `sagax exec <cluster> -- <cmd...>` | 健康检查、临时 kubeconfig、注入 `KUBECONFIG`、透传子进程退出码 |
+| `sagax exec <cluster> [--stdin-file F] [--stdout-file F] -- <cmd...>` | 健康检查、临时 kubeconfig、注入 `KUBECONFIG`、可选本地 stdio 文件重定向、透传子进程退出码 |
 | `sagax ssh ls [--json]` | `GET /v1/ssh/targets`；非 TTY 默认输出紧凑 JSON |
 | `sagax ssh use <target> [--user USER] [--allow-stale] [--mux]` | 健康检查、session 密钥 + 短期证书，写入 `/tmp/sagax-<session>-ssh-<target>/config`，打印路径 |
-| `sagax ssh <target> [--user USER] [--allow-stale] [--mux] [-- <cmd...>]` | 同 `ssh use`，然后执行 `ssh -F <config> <target>`；透传子进程退出码 |
+| `sagax ssh cp [--user USER] [--allow-stale] [--mux] [-r] [-O] <src> <dst>` | 同 `ssh use`，然后用 `scp -F <config>` 在本机与 `<target>:<remote-path>` 之间复制文件；透传子进程退出码 |
+| `sagax ssh <target> [--user USER] [--allow-stale] [--mux] [--stdin-file F] [--stdout-file F] [-- <cmd...>]` | 同 `ssh use`，然后执行 `ssh -F <config> <target>`（支持本地 stdio 文件重定向）；透传子进程退出码 |
 | `sagax ssh <target> --check [--json] [--check-timeout DUR]` | 通过 SSH 执行只读的节点健康探测；非 TTY 默认输出紧凑 JSON；节点不可达或存在 critical 项时退出码为 `6` |
 | `sagax skill install [--scope user\|project]` | 写入内嵌的 `SKILL.md` |
 | `sagax skill print` | 打印内嵌的 `SKILL.md` |
@@ -390,10 +419,21 @@ codex execpolicy check --pretty \
   cluster-admin 凭据执行任意 `kubectl` 命令，`sagax ssh` 会在集群节点上执行命令，
   所以安装前请先检查规则。可以用 `--decision prompt` 保留逐次确认，或用
   `--subcommands` 缩小前缀范围。
-- 规则按实际调用的命令前缀匹配。请把全局 flag 放在子命令之后
-  （`sagax ls --json`，而不是 `sagax --config ... ls`），否则前缀匹配不上。
-  规则只覆盖 `sagax` 可执行文件：直接执行 `ssh -F "$SAGAX_SSH_CONFIG"` 仍需
-  单独审批，因此在 Codex 里优先使用 `sagax ssh <target>`。
+- 规则只匹配单条简单命令的前缀。请把全局 flag 放在子命令之后
+  （`sagax ls --json`，而不是 `sagax --config ... ls`），并避免 shell
+  重定向（`<`、`>`）、管道（`|`）、命令替换（`$(...)`）、行内环境变量和通配符
+  （`*`、`?`）。在 Codex 中：
+  - 优先使用 `sagax exec <cluster> -- ...`、`sagax ssh <target> [--mux] -- ...`
+    和 `sagax ssh cp ...`，不要使用 `export KUBECONFIG="$(sagax use ...)"`
+    或裸 `ssh -F "$SAGAX_SSH_CONFIG"`。
+  - 用 `--stdin-file` / `--stdout-file` 替代 `<` / `>`。需要对大量输出运行
+    `rg`、`jq` 或 `python3` 时，先用 `--stdout-file /tmp/out.json` 落盘，再在
+    **沙箱内**检查该文件，不要拼管道，也不要通过 `sagax exec` 把过滤脚本放到
+    沙箱外运行。
+  - 做集群内部 HTTP 探测且不触发重定向审批时，可用
+    `sagax ssh <target> --user root -- curl -fsS http://...`（按需加
+    `--stdin-file` / `--stdout-file`），或经 Kubernetes API server service
+    proxy 执行 `sagax exec <cluster> -- kubectl get --raw /api/v1/namespaces/<ns>/services/<svc>:<port>/proxy/<path>`。
 - 重复执行 `sagax rules install` 只会替换标记块，同一文件里的其他规则会保留。
   删除标记块即可移除该规则。
 
@@ -409,5 +449,7 @@ codex execpolicy check --pretty \
   `0600`）。`~/.ssh/config` 和 `~/.ssh/known_hosts` 永远不会被读写。
 - `SAGAX_CACHE_TTL`（默认 `5m`）：未变化的 session kubeconfig 会被原地保留，
   而不是每次 `sagax use` 都重写；但每次仍会向 Broker 查询集群状态。
-- `sagax exec` 不会把 `SAGAX_ENROLL_TOKEN` 传给子进程。
+- `sagax exec` 在注入当前 session 的 `KUBECONFIG` 之前，会清除外部
+  `KUBECONFIG`、`SAGAX_CLUSTER`、`SAGAX_ENROLL_TOKEN` 以及 Helm 连接覆盖变量
+  （`HELM_KUBE*`）。
 - 不要把 session kubeconfig 复制进仓库，也不要打印到日志里。

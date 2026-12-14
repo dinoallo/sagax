@@ -122,25 +122,31 @@ sagax instructions --write --scope project
 sagax rules install   # optional: stop per-call approval prompts for sagax
 ```
 
-In a plain shell you do the same by hand:
+In a plain shell (or directly in Codex) you run the same commands:
 
 ```bash
 sagax status --json                              # broker, identity, and clusters in one call
-sagax exec a -- kubectl get nodes                 # one command
-export KUBECONFIG="$(sagax use a --print-path)"   # several commands
+sagax exec a -- kubectl get nodes                 # run one command (preferred in Codex)
+sagax exec a --stdin-file /tmp/app.yaml -- kubectl apply -f -
+sagax exec a --stdout-file /tmp/pods.json -- kubectl get pods -A -o json
+# Interactive shell only (avoid in Codex; breaks prefix-rule matching):
+export KUBECONFIG="$(sagax use a --print-path)"
 kubectl get pods -A
 ```
 
 When the cluster also reports SSH targets (see
 [SSH access to nodes](docs/deployment.md#ssh-access-to-nodes)), the same
-identity works for node access:
+identity works for node access and file transfer:
 
 ```bash
 sagax ssh ls --json                              # list node SSH targets
-sagax ssh a/node-1 --user root -- hostname       # one command
+sagax ssh a/node-1 --user root -- hostname       # run one command (preferred in Codex)
+sagax ssh a/node-1 --user root --stdin-file /tmp/image.tar -- ctr -n k8s.io images import -
+sagax ssh cp --user root /tmp/app.tar a/node-1:/tmp/app.tar
 sagax ssh a/node-1 --user root --check           # probe node health
+# Interactive shell only (avoid in Codex; breaks prefix-rule matching):
 export SAGAX_SSH_CONFIG="$(sagax ssh use a/node-1 --user root)"
-ssh -F "$SAGAX_SSH_CONFIG" a/node-1               # several commands
+ssh -F "$SAGAX_SSH_CONFIG" a/node-1
 ```
 
 Pass `--mux` to reuse one authenticated connection for several short commands

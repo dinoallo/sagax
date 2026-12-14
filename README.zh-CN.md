@@ -108,24 +108,30 @@ sagax instructions --write --scope project
 sagax rules install   # 可选：让日常 sagax 调用不再逐次审批
 ```
 
-在普通 shell 里则手动执行同样的步骤：
+在普通 shell 里（或直接在 Codex 中）执行同样的命令：
 
 ```bash
 sagax status --json                              # 一次查看 Broker、身份和全部集群
-sagax exec a -- kubectl get nodes                 # 执行单条命令
-export KUBECONFIG="$(sagax use a --print-path)"   # 执行多条命令
+sagax exec a -- kubectl get nodes                 # 执行命令（Codex 推荐）
+sagax exec a --stdin-file /tmp/app.yaml -- kubectl apply -f -
+sagax exec a --stdout-file /tmp/pods.json -- kubectl get pods -A -o json
+# 仅限普通交互终端（Codex 中请避免，会破坏 prefix-rule 匹配）：
+export KUBECONFIG="$(sagax use a --print-path)"
 kubectl get pods -A
 ```
 
 如果集群同时上报了 SSH 目标（见[节点 SSH 访问](docs/deployment.zh-CN.md#节点-ssh-访问)），
-同一份身份也可以登录节点：
+同一份身份也可以登录节点和传输文件：
 
 ```bash
 sagax ssh ls --json                              # 列出节点 SSH 目标
-sagax ssh a/node-1 --user root -- hostname       # 执行单条命令
+sagax ssh a/node-1 --user root -- hostname       # 执行命令（Codex 推荐）
+sagax ssh a/node-1 --user root --stdin-file /tmp/image.tar -- ctr -n k8s.io images import -
+sagax ssh cp --user root /tmp/app.tar a/node-1:/tmp/app.tar
 sagax ssh a/node-1 --user root --check           # 探测节点健康
+# 仅限普通交互终端（Codex 中请避免，会破坏 prefix-rule 匹配）：
 export SAGAX_SSH_CONFIG="$(sagax ssh use a/node-1 --user root)"
-ssh -F "$SAGAX_SSH_CONFIG" a/node-1               # 执行多条命令
+ssh -F "$SAGAX_SSH_CONFIG" a/node-1
 ```
 
 加 `--mux` 可以为多条短命令复用一条已认证连接（默认关闭；空闲 master 最多存活

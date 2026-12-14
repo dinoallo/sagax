@@ -552,3 +552,76 @@ func TestSSHAllowStaleAgainstBroker(t *testing.T) {
 		t.Fatalf("unexpected report: %+v", report)
 	}
 }
+
+func TestSSHExecStdinAndStdoutFiles(t *testing.T) {
+	b := startSSHBroker(t)
+	b.heartbeat(t)
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("SAGAX_SESSION_ID", "ssh-io-test")
+
+	fakeBin := t.TempDir()
+	script := "#!/bin/sh\nprintf 'ARGS:%s\n' \"$*\"\ncat\n"
+	if err := os.WriteFile(filepath.Join(fakeBin, "ssh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	work := t.TempDir()
+	inPath := filepath.Join(work, "image.tar")
+	if err := os.WriteFile(inPath, []byte("tar-stream-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outPath := filepath.Join(work, "ssh.out")
+
+	var stdout, stderr bytes.Buffer
+	args := append(b.args(b.bundle.EnrolledCertFile, b.bundle.EnrolledKeyFile),
+		"ssh", "a/node-1", "--user", "root",
+		"--stdin-file", inPath, "--stdout-file", outPath,
+		"--", "ctr", "-n", "k8s.io", "images", "import", "-",
+	)
+	if code := Run(context.Background(), args, &stdout, &stderr); code != ExitSuccess {
+		t.Fatalf("ssh with io flags exit %d: %s", code, stderr.String())
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("real stdout should be empty with --stdout-file, got %q", stdout.String())
+	}
+	got, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), "ctr -n k8s.io images import -") || !strings.HasSuffix(string(got), "tar-stream-bytes") {
+		t.Fatalf("unexpected --stdout-file content: %q", string(got))
+	}
+
+	// --check cannot be combined with --stdin-file or --stdout-file.
+	for _, flagArg := range []string{"--stdin-file", "--stdout-file"} {
+		stdout.Reset()
+		stderr.Reset()
+		args = append(b.args(b.bundle.EnrolledCertFile, b.bundle.EnrolledKeyFile),
+			"ssh", "a/node-1", "--user", "root", "--check", flagArg, inPath,
+		)
+		if code := Run(context.Background(), args, &stdout, &stderr); code != ExitGeneral {
+			t.Fatalf("--check with %s exit %d, want %d", flagArg, code, ExitGeneral)
+		}
+		if !strings.Contains(stderr.String(), "cannot be combined") {
+			t.Fatalf("unexpected error for --check with %s: %s", flagArg, stderr.String())
+		}
+	}
+
+	// Policy denial must not create --stdout-file and must keep error JSON on stdout.
+	deniedOut := filepath.Join(work, "denied.out")
+	stdout.Reset()
+	stderr.Reset()
+	args = append(b.args(b.bundle.ClientCertFile, b.bundle.ClientKeyFile),
+		"ssh", "a/node-1", "--user", "root", "--stdout-file", deniedOut, "--", "hostname",
+	)
+	if code := Run(context.Background(), args, &stdout, &stderr); code != ExitSSHForbidden {
+		t.Fatalf("policy denial exit %d, want %d: %s", code, ExitSSHForbidden, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), api.ErrorSSHForbidden) {
+		t.Fatalf("expected ssh_forbidden JSON on real stdout, got %q", stdout.String())
+	}
+	if _, err := os.Stat(deniedOut); !os.IsNotExist(err) {
+		t.Fatalf("--stdout-file should not be created when broker denies SSH, stat err=%v", err)
+	}
+}

@@ -14,7 +14,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -257,18 +256,49 @@ func parseClusterCommand(fs *flag.FlagSet, args []string) (string, error) {
 }
 
 func runExec(ctx context.Context, opts *Options, args []string, stdout, stderr io.Writer) int {
+	usage := "sagax exec <cluster> [--stdin-file FILE] [--stdout-file FILE] -- <command> [args...]"
 	fs := newFlagSet("exec", opts, stderr)
-	fs.Usage = func() { printCommandUsage(stderr, "exec", "sagax exec <cluster> -- <command> [args...]") }
-	if err := fs.Parse(args); err != nil {
+	var ioOpts childIOOptions
+	addChildIOFlags(fs, &ioOpts)
+	fs.Usage = func() { printCommandUsage(stderr, "exec", usage) }
+
+	sep := indexOf(args, "--")
+	if sep < 0 {
+		_, err := parseInterleavedArgs(fs, args)
+		if errors.Is(err, flag.ErrHelp) {
+			return ExitSuccess
+		}
+		if err == nil {
+			printCommandUsage(stderr, "exec", usage)
+		}
 		return ExitGeneral
 	}
-	rest := fs.Args()
-	if len(rest) < 3 || rest[1] != "--" {
-		printCommandUsage(stderr, "exec", "sagax exec <cluster> -- <command> [args...]")
+	pos, err := parseInterleavedArgs(fs, args[:sep])
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return ExitSuccess
+		}
 		return ExitGeneral
 	}
-	cluster := rest[0]
-	cmdArgs := rest[2:]
+	cmdArgs := args[sep+1:]
+	if len(pos) != 1 || len(cmdArgs) == 0 {
+		printCommandUsage(stderr, "exec", usage)
+		return ExitGeneral
+	}
+	if err := validateChildIOFlags(fs, ioOpts); err != nil {
+		printLocalError(stderr, err)
+		printCommandUsage(stderr, "exec", usage)
+		return ExitGeneral
+	}
+	stdinFile, err := openChildStdin(ioOpts)
+	if err != nil {
+		printLocalError(stderr, err)
+		return ExitGeneral
+	}
+	if stdinFile != nil {
+		defer func() { _ = stdinFile.Close() }()
+	}
+	cluster := pos[0]
 	c, code := dialBroker(ctx, opts, stderr)
 	if c == nil {
 		return code
@@ -283,26 +313,34 @@ func runExec(ctx context.Context, opts *Options, args []string, stdout, stderr i
 		printLocalError(stderr, err)
 		return ExitGeneral
 	}
-	cmd := exec.Command(cmdArgs[0], cmdArgs[1:]...)
-	cmd.Env = append(filteredEnv(), "KUBECONFIG="+path, "SAGAX_CLUSTER="+cluster)
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
-	if err := cmd.Run(); err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			if code := exitErr.ExitCode(); code >= 0 {
-				return code
-			}
-			if ws, ok := exitErr.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-				return 128 + int(ws.Signal())
-			}
-			return ExitGeneral
-		}
-		fmt.Fprintf(stderr, "sagax: failed to run %q: %v\n", cmdArgs[0], err)
+	stdoutFile, err := openChildStdout(ioOpts, stdinFile)
+	if err != nil {
+		printLocalError(stderr, err)
 		return ExitGeneral
 	}
-	return ExitSuccess
+	cmd := exec.Command(cmdArgs[0], cmdArgs[1:]...)
+	cmd.Env = append(filteredEnv(), "KUBECONFIG="+path, "SAGAX_CLUSTER="+cluster)
+	if stdinFile != nil {
+		cmd.Stdin = stdinFile
+	} else {
+		cmd.Stdin = os.Stdin
+	}
+	if stdoutFile != nil {
+		cmd.Stdout = stdoutFile
+	} else {
+		cmd.Stdout = stdout
+	}
+	cmd.Stderr = stderr
+	runErr := cmd.Run()
+	if stdoutFile != nil {
+		if closeErr := stdoutFile.Close(); closeErr != nil {
+			printLocalError(stderr, fmt.Errorf("close --stdout-file: %w", closeErr))
+			if runErr == nil {
+				return ExitGeneral
+			}
+		}
+	}
+	return childExitCode(runErr, stderr, cmdArgs[0])
 }
 
 func runSkill(args []string, stdout, stderr io.Writer) int {
@@ -546,11 +584,14 @@ Commands:
   discover [--json]               Alias for ls
   status [--json]                 Show broker, identity, and cluster status
   use <cluster> [--print-path]    Write a session-scoped kubeconfig
-  exec <cluster> -- <cmd...>      Run a command with KUBECONFIG injected
+  exec <cluster> [--stdin-file F] [--stdout-file F] -- <cmd...>
+                                  Run a command with KUBECONFIG injected
   ssh ls [--json]                 List SSH targets and live status
   ssh use <target> [--user USER] [--allow-stale] [--mux]
                                   Write a session-scoped SSH config
-  ssh <target> [--user USER] [--allow-stale] [--mux] [-- <cmd...>]
+  ssh cp [--user USER] [--allow-stale] [--mux] [-r] [-O] <src> <dst>
+                                  Copy files between local machine and an SSH target
+  ssh <target> [--user USER] [--allow-stale] [--mux] [--stdin-file F] [--stdout-file F] [-- <cmd...>]
                                   SSH into a target with a short-lived certificate
   ssh <target> --check [--json]   Probe node health over SSH (exit 6 when unhealthy)
   skill install [--scope user|project]

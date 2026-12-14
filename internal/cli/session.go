@@ -181,6 +181,12 @@ func filteredEnv() []string {
 		if strings.HasPrefix(kv, "KUBECONFIG=") || strings.HasPrefix(kv, "SAGAX_CLUSTER=") {
 			continue
 		}
+		// Drop Helm kube connection overrides (HELM_KUBECONTEXT,
+		// HELM_KUBEAPISERVER, HELM_KUBETOKEN, etc.) so child helm commands
+		// target only the session-scoped KUBECONFIG injected by sagax.
+		if strings.HasPrefix(kv, "HELM_KUBE") {
+			continue
+		}
 		// The enrollment token is a credential for this process only; never
 		// leak it into kubectl or any other child.
 		if strings.HasPrefix(kv, "SAGAX_ENROLL_TOKEN=") {

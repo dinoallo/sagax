@@ -49,6 +49,8 @@ func runSSH(ctx context.Context, opts *Options, args []string, stdout, stderr io
 		return runSSHList(ctx, opts, args[1:], stdout, stderr)
 	case "use":
 		return runSSHUse(ctx, opts, args[1:], stdout, stderr)
+	case "cp":
+		return runSSHCp(ctx, opts, args[1:], stdout, stderr)
 	case "help", "--help", "-h":
 		printSSHUsage(stdout)
 		return ExitSuccess
@@ -62,9 +64,11 @@ func printSSHUsage(w io.Writer) {
 
 Commands:
   ls [--json]                     List SSH targets and live status
-  use <target> [--user USER] [--mux]
+  use <target> [--user USER] [--allow-stale] [--mux]
                                   Write a session-scoped SSH config and print its path
-  <target> [--user USER] [--mux] [-- <cmd...>]
+  cp [--user USER] [--allow-stale] [--mux] [-r] [-O] <src> <dst>
+                                  Copy files to or from a target (<target>:<remote-path>)
+  <target> [--user USER] [--allow-stale] [--mux] [--stdin-file F] [--stdout-file F] [-- <cmd...>]
                                   SSH into a target with a short-lived certificate
   <target> --check [--json] [--check-timeout DUR]
                                   Run a read-only node health check instead of a shell
@@ -161,19 +165,29 @@ func runSSHExec(ctx context.Context, opts *Options, args []string, stdout, stder
 	force := fs.Bool("force", false, "request a new certificate even if the cached one is still valid")
 	allowStale := fs.Bool("allow-stale", false, "use the target even if its heartbeat is stale or offline (node recovery)")
 	mux, muxPersist := addSSHMuxFlags(fs)
+	var ioOpts childIOOptions
+	addChildIOFlags(fs, &ioOpts)
 	check := fs.Bool("check", false, "run a read-only node health check instead of a shell or command")
 	checkTimeout := fs.Duration("check-timeout", defaultSSHCheckTimeout, "overall deadline for --check")
 	jsonOut := fs.Bool("json", false, "emit compact JSON for --check (default when stdout is not a TTY)")
-	usage := "sagax ssh <target> [--user USER] [--allow-stale] [--mux [--mux-persist DUR]] [--check [--check-timeout DUR] [--json]] [-- <command...>]"
+	usage := "sagax ssh <target> [--user USER] [--allow-stale] [--mux [--mux-persist DUR]] [--stdin-file FILE] [--stdout-file FILE] [--check [--check-timeout DUR] [--json]] [-- <command...>]"
 	fs.Usage = func() { printCommandUsage(stderr, "ssh", usage) }
 	if err := fs.Parse(rest); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return ExitSuccess
+		}
 		return ExitGeneral
 	}
 	if fs.NArg() != 0 {
 		fmt.Fprintf(stderr, "sagax: unexpected arguments: %v\n", fs.Args())
 		return ExitGeneral
 	}
-	if err := validateSSHExecFlags(fs, *check, *mux, *checkTimeout, cmdArgs); err != nil {
+	if err := validateChildIOFlags(fs, ioOpts); err != nil {
+		printLocalError(stderr, err)
+		printCommandUsage(stderr, "ssh", usage)
+		return ExitGeneral
+	}
+	if err := validateSSHExecFlags(fs, *check, *mux, *checkTimeout, ioOpts, cmdArgs); err != nil {
 		printLocalError(stderr, err)
 		printCommandUsage(stderr, "ssh", usage)
 		return ExitGeneral
@@ -185,6 +199,14 @@ func runSSHExec(ctx context.Context, opts *Options, args []string, stdout, stder
 	}
 	if *check {
 		return runSSHCheck(ctx, opts, targetName, *user, *allowStale, *checkTimeout, *jsonOut || !isTerminal(stdout), stdout, stderr)
+	}
+	stdinFile, err := openChildStdin(ioOpts)
+	if err != nil {
+		printLocalError(stderr, err)
+		return ExitGeneral
+	}
+	if stdinFile != nil {
+		defer func() { _ = stdinFile.Close() }()
 	}
 	configPath, socketPath, _, code := sshUsePath(ctx, opts, targetName, *user, *force, *allowStale, muxSettings, stdout, stderr)
 	if code != ExitSuccess {
@@ -198,28 +220,39 @@ func runSSHExec(ctx context.Context, opts *Options, args []string, stdout, stder
 	if muxSettings.Enabled {
 		cleanStaleMuxSocket(sshBin, configPath, targetName, socketPath)
 	}
+	stdoutFile, err := openChildStdout(ioOpts, stdinFile)
+	if err != nil {
+		printLocalError(stderr, err)
+		return ExitGeneral
+	}
 	cmd := exec.Command(sshBin, "-F", configPath, targetName)
 	cmd.Args = append(cmd.Args, cmdArgs...)
 	cmd.Env = filteredEnv()
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
-	if err := cmd.Run(); err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			if code := exitErr.ExitCode(); code >= 0 {
-				return code
-			}
-			return ExitGeneral
-		}
-		fmt.Fprintf(stderr, "sagax: failed to run ssh: %v\n", err)
-		return ExitGeneral
+	if stdinFile != nil {
+		cmd.Stdin = stdinFile
+	} else {
+		cmd.Stdin = os.Stdin
 	}
-	return ExitSuccess
+	if stdoutFile != nil {
+		cmd.Stdout = stdoutFile
+	} else {
+		cmd.Stdout = stdout
+	}
+	cmd.Stderr = stderr
+	runErr := cmd.Run()
+	if stdoutFile != nil {
+		if closeErr := stdoutFile.Close(); closeErr != nil {
+			printLocalError(stderr, fmt.Errorf("close --stdout-file: %w", closeErr))
+			if runErr == nil {
+				return ExitGeneral
+			}
+		}
+	}
+	return childExitCode(runErr, stderr, "ssh")
 }
 
 // validateSSHExecFlags rejects the combinations --check cannot use.
-func validateSSHExecFlags(fs *flag.FlagSet, check, mux bool, checkTimeout time.Duration, cmdArgs []string) error {
+func validateSSHExecFlags(fs *flag.FlagSet, check, mux bool, checkTimeout time.Duration, ioOpts childIOOptions, cmdArgs []string) error {
 	if !check {
 		var requires []string
 		fs.Visit(func(f *flag.Flag) {
@@ -240,6 +273,12 @@ func validateSSHExecFlags(fs *flag.FlagSet, check, mux bool, checkTimeout time.D
 	}
 	if mux {
 		return errors.New("--check cannot be combined with --mux")
+	}
+	if ioOpts.StdinFile != "" {
+		return errors.New("--check cannot be combined with --stdin-file")
+	}
+	if ioOpts.StdoutFile != "" {
+		return errors.New("--check cannot be combined with --stdout-file")
 	}
 	if checkTimeout <= 0 {
 		return errors.New("--check-timeout must be positive")
@@ -457,7 +496,11 @@ func writeSSHConfigFile(configPath, keyPath, certPath, knownHostsPath string, ta
 		port = 22
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Host %s\n", target.Name)
+	hostPatterns := target.Name
+	if target.Name != sshCPHostAlias {
+		hostPatterns += " " + sshCPHostAlias
+	}
+	fmt.Fprintf(&b, "Host %s\n", hostPatterns)
 	fmt.Fprintf(&b, "  HostName %s\n", target.Host)
 	fmt.Fprintf(&b, "  Port %d\n", port)
 	fmt.Fprintf(&b, "  User %s\n", user)

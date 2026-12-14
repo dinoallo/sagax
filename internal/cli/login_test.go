@@ -325,19 +325,34 @@ func readNotAfter(t *testing.T, path string) time.Time {
 
 func TestFilteredEnvDropsEnrollToken(t *testing.T) {
 	t.Setenv("SAGAX_ENROLL_TOKEN", "sagax1.secret.secret")
+	t.Setenv("KUBECONFIG", "/tmp/dirty-kubeconfig")
+	t.Setenv("SAGAX_CLUSTER", "dirty-cluster")
+	t.Setenv("HELM_KUBECONTEXT", "dirty-context")
+	t.Setenv("HELM_KUBEAPISERVER", "https://dirty.example.com")
+	t.Setenv("HELM_KUBETOKEN", "dirty-token")
+	t.Setenv("HELM_CACHE_HOME", "/tmp/helm-cache")
 	t.Setenv("SAGAX_BROKER_URL", "https://broker.example.com")
-	for _, kv := range filteredEnv() {
-		if strings.HasPrefix(kv, "SAGAX_ENROLL_TOKEN=") {
-			t.Fatalf("enrollment token leaked into child environment: %q", kv)
+
+	env := filteredEnv()
+	for _, kv := range env {
+		for _, blocked := range []string{"SAGAX_ENROLL_TOKEN=", "KUBECONFIG=", "SAGAX_CLUSTER=", "HELM_KUBE"} {
+			if strings.HasPrefix(kv, blocked) {
+				t.Fatalf("filtered variable leaked into child environment: %q", kv)
+			}
 		}
 	}
-	found := false
-	for _, kv := range filteredEnv() {
-		if kv == "SAGAX_BROKER_URL=https://broker.example.com" {
-			found = true
+	wantKeep := map[string]bool{
+		"SAGAX_BROKER_URL=https://broker.example.com": false,
+		"HELM_CACHE_HOME=/tmp/helm-cache":             false,
+	}
+	for _, kv := range env {
+		if _, ok := wantKeep[kv]; ok {
+			wantKeep[kv] = true
 		}
 	}
-	if !found {
-		t.Fatal("non-secret environment was dropped")
+	for kv, found := range wantKeep {
+		if !found {
+			t.Fatalf("benign environment variable %q was dropped", kv)
+		}
 	}
 }

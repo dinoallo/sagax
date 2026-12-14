@@ -88,14 +88,19 @@ identity.
    `status == "healthy"` is usable.
 2. **Select a cluster** by name.
 3. **Run commands.** `sagax exec <cluster> -- <command>` injects the
-   session `KUBECONFIG` into one child process. For several commands in the
-   same shell, export the path printed by `sagax use <cluster> --print-path`.
+   session `KUBECONFIG` into one child process. Pass `--stdin-file` and
+   `--stdout-file` when you need file input/output without shell `<` or `>`
+   redirection. In Codex sessions, stay on `sagax exec`; in an interactive
+   terminal, you can also export the path printed by
+   `sagax use <cluster> --print-path`.
 
 ```bash
 sagax ls --json
 sagax exec a -- kubectl get nodes
+sagax exec a --stdin-file /tmp/manifest.yaml -- kubectl apply -f -
+sagax exec a --stdout-file /tmp/pods.json -- kubectl get pods -A -o json
 
-# Several commands against the same cluster in one shell
+# Interactive terminal only (avoid in Codex; breaks prefix-rule matching):
 export KUBECONFIG="$(sagax use a --print-path)"
 kubectl get pods -A
 ```
@@ -125,10 +130,18 @@ sagax ssh ls --json
 # Run one command on a node.
 sagax ssh a/node-1 --user root -- hostname
 
+# Stream a local file to remote stdin or capture remote stdout without `<` / `>`.
+sagax ssh a/node-1 --user root --stdin-file /tmp/image.tar -- ctr -n k8s.io images import -
+sagax ssh a/node-1 --user root --stdout-file /tmp/kubelet.log -- journalctl -u kubelet -n 200
+
+# Copy files or directories to/from a node.
+sagax ssh cp --user root /tmp/app.tar a/node-1:/tmp/app.tar
+sagax ssh cp --user root -r a/node-1:/var/log/app /tmp/app-logs
+
 # Probe a node's OS-level health without changing anything on it.
 sagax ssh a/node-1 --user root --check
 
-# Keep the same isolated SSH config for several commands in one shell.
+# Interactive terminal only (avoid in Codex; breaks prefix-rule matching):
 export SAGAX_SSH_CONFIG="$(sagax ssh use a/node-1 --user root)"
 ssh -F "$SAGAX_SSH_CONFIG" a/node-1
 ```
@@ -204,12 +217,30 @@ A check the node cannot answer is `unknown` and does not change the verdict.
 is frozen can still accept a login, but PAM may hold the session for tens of
 seconds first, so the default is well above a normal login time.
 
+### Copying files (`sagax ssh cp`)
+
+`sagax ssh cp` copies files between the local machine and a registered SSH
+target using the same session key, short-lived certificate, pinned host key,
+and optional `--mux` master:
+
+```bash
+sagax ssh cp --user root /tmp/image.tar a/node-1:/tmp/image.tar
+sagax ssh cp --user root -r a/node-1:/var/log/app /tmp/app-logs
+```
+
+Exactly one side must be a remote target (`<target>:<remote-path>`), and the
+other side must be a local path (prefix relative local names containing `:`
+with `./`). Pass `-r` (or `--recursive`) for directories, and `-O` if a
+minimal node lacks `sftp-server` and needs the legacy SCP protocol. Because
+`cp` is a subcommand of `sagax ssh`, it is already covered by the bundled
+Codex `ssh` prefix rule.
+
 ### Reaching a stale target
 
 `sagax ssh` refuses a target whose heartbeat is `stale` or `offline`, because
 the node may have been destroyed. During node recovery the opposite can be
 true: the node's agent is down while `sshd` still answers. Add `--allow-stale`
-to `ssh use`, `ssh <target>`, or `--check` to try anyway:
+to `ssh use`, `ssh cp`, `ssh <target>`, or `--check` to try anyway:
 
 ```bash
 sagax ssh a/node-1 --user root --allow-stale -- systemctl status kubelet
@@ -236,10 +267,11 @@ Standard output is machine-readable. Human diagnostics go to stderr.
 | `sagax discover [--json]` | Alias for `ls` |
 | `sagax status [--json]` | Broker URL, config path, identity expiry, cluster list, and health summary in one call |
 | `sagax use <cluster> [--print-path]` | Validates `healthy`, writes `/tmp/sagax-<session>-<cluster>/kubeconfig` (`0600`), prints the path |
-| `sagax exec <cluster> -- <cmd...>` | Health check, temporary kubeconfig, `KUBECONFIG` injection, child exit-code passthrough |
+| `sagax exec <cluster> [--stdin-file F] [--stdout-file F] -- <cmd...>` | Health check, temporary kubeconfig, `KUBECONFIG` injection, optional local stdio file redirection, child exit-code passthrough |
 | `sagax ssh ls [--json]` | `GET /v1/ssh/targets`; non-TTY defaults to compact JSON |
 | `sagax ssh use <target> [--user USER] [--allow-stale] [--mux]` | Health check, session key + short-lived certificate, writes `/tmp/sagax-<session>-ssh-<target>/config`, prints the path |
-| `sagax ssh <target> [--user USER] [--allow-stale] [--mux] [-- <cmd...>]` | Same as `ssh use`, then runs `ssh -F <config> <target>`; child exit-code passthrough |
+| `sagax ssh cp [--user USER] [--allow-stale] [--mux] [-r] [-O] <src> <dst>` | Same as `ssh use`, then runs `scp -F <config>` between a local path and `<target>:<remote-path>`; child exit-code passthrough |
+| `sagax ssh <target> [--user USER] [--allow-stale] [--mux] [--stdin-file F] [--stdout-file F] [-- <cmd...>]` | Same as `ssh use`, then runs `ssh -F <config> <target>` with optional local stdio file redirection; child exit-code passthrough |
 | `sagax ssh <target> --check [--json] [--check-timeout DUR]` | Read-only node health probe over SSH; non-TTY defaults to compact JSON; exits `6` when the node is unreachable or a check is critical |
 | `sagax skill install [--scope user\|project]` | Writes embedded `SKILL.md` |
 | `sagax skill print` | Prints embedded `SKILL.md` |
@@ -429,11 +461,21 @@ codex execpolicy check --pretty \
   and `sagax ssh` runs commands on cluster nodes, so review the rule first. Use
   `--decision prompt` to keep a per-call confirmation, or `--subcommands` to
   narrow the prefix.
-- The rule matches the command prefix as invoked. Keep global flags after the
-  subcommand (`sagax ls --json`, not `sagax --config ... ls`) so the prefix
-  still matches. The rule covers only the `sagax` executable: a plain
-  `ssh -F "$SAGAX_SSH_CONFIG"` call still needs its own approval, so prefer
-  `sagax ssh <target>` inside Codex.
+- The rule matches a single simple command prefix as invoked. Keep global flags
+  after the subcommand (`sagax ls --json`, not `sagax --config ... ls`) and
+  avoid shell redirection (`<`, `>`), pipes (`|`), command substitution
+  (`$(...)`), inline env vars, and wildcards (`*`, `?`). Inside Codex:
+  - Prefer `sagax exec <cluster> -- ...`, `sagax ssh <target> [--mux] -- ...`,
+    and `sagax ssh cp ...` over `export KUBECONFIG="$(sagax use ...)"` or
+    `ssh -F "$SAGAX_SSH_CONFIG"`.
+  - Use `--stdin-file` / `--stdout-file` instead of `<` / `>`. To filter large
+    output with `rg`, `jq`, or `python3`, write it with `--stdout-file
+    /tmp/out.json` first and inspect the file inside the sandbox rather than
+    piping or running an analysis script outside the sandbox via `sagax exec`.
+  - For cluster-internal HTTP probes without redirection, run
+    `sagax ssh <target> --user root -- curl -fsS http://...` (with
+    `--stdin-file` / `--stdout-file` if needed) or
+    `sagax exec <cluster> -- kubectl get --raw /api/v1/namespaces/<ns>/services/<svc>:<port>/proxy/<path>`.
 - Re-running `sagax rules install` replaces only the marked block; other rules
   in the same file are preserved. Delete the block to remove the rule.
 
@@ -452,5 +494,7 @@ codex execpolicy check --pretty \
 - `SAGAX_CACHE_TTL` (default `5m`) keeps an unchanged session kubeconfig file
   in place instead of rewriting it on every `sagax use`; the broker is still
   asked for the cluster status each time.
-- `sagax exec` does not pass `SAGAX_ENROLL_TOKEN` on to the child process.
+- `sagax exec` strips `KUBECONFIG`, `SAGAX_CLUSTER`, `SAGAX_ENROLL_TOKEN`, and
+  Helm kube connection overrides (`HELM_KUBE*`) before injecting the
+  session-scoped `KUBECONFIG`.
 - Never copy the session kubeconfig into a repository or print it to logs.

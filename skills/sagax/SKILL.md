@@ -33,18 +33,26 @@ sagax discover --json
 # Write a session-scoped kubeconfig and print only its path.
 sagax use <cluster> --print-path
 
-# Run one command with KUBECONFIG injected automatically (preferred).
+# Run a command with KUBECONFIG injected automatically (preferred in Codex).
 sagax exec <cluster> -- kubectl get nodes
 
-# Keep the same isolated file for several commands in one shell.
-export KUBECONFIG="$(sagax use <cluster> --print-path)"
-kubectl get pods -A
+# Feed local stdin or capture stdout to a file without shell `<` / `>` redirection.
+sagax exec <cluster> --stdin-file /tmp/manifest.yaml -- kubectl apply -f -
+sagax exec <cluster> --stdout-file /tmp/pods.json -- kubectl get pods -A -o json
 
 # Discover SSH targets (nodes) and their live status.
 sagax ssh ls --json
 
-# Run one command on a node with a short-lived certificate.
+# Run a command on a node with a short-lived certificate (preferred in Codex).
 sagax ssh <target> --user root -- hostname
+
+# Stream a local file into a remote command or save remote stdout without `<` / `>`.
+sagax ssh <target> --user root --stdin-file /tmp/image.tar -- ctr -n k8s.io images import -
+sagax ssh <target> --user root --stdout-file /tmp/kubelet.log -- journalctl -u kubelet -n 200
+
+# Copy files or directories to/from a node (uses the session SSH config and cert).
+sagax ssh cp --user root /tmp/app.tar <target>:/tmp/app.tar
+sagax ssh cp --user root -r <target>:/var/log/app /tmp/app-logs
 
 # Probe a node's OS-level health. Read-only; exit 6 means unreachable or critical.
 sagax ssh <target> --user root --check
@@ -55,7 +63,9 @@ sagax ssh <target> --user root --allow-stale -- <command>
 # Reuse one authenticated connection for several short commands (opt-in).
 sagax ssh <target> --user root --mux -- <command>
 
-# Keep the same isolated SSH config for several commands in one shell.
+# Interactive human terminals only (avoid in Codex; see Codex approval rules):
+export KUBECONFIG="$(sagax use <cluster> --print-path)"
+kubectl get pods -A
 export SAGAX_SSH_CONFIG="$(sagax ssh use <target> --user root)"
 ssh -F "$SAGAX_SSH_CONFIG" <target>
 
@@ -111,15 +121,19 @@ grace period.
    channel for such a node; use `sagax ssh <target> -- <command>` instead.
    The check is read-only. Any command that changes node state (restarting a
    unit, rebooting, sysrq) needs the user's explicit approval first.
-5. **Isolate every session.** Use `sagax exec` for one-off commands. For
-   several commands, export `KUBECONFIG` from `sagax use --print-path` in that
-   shell only. Use `sagax ssh <target>` for one-off SSH commands, or export
-   `SAGAX_SSH_CONFIG` from `sagax ssh use <target> --user root` and run
-   `ssh -F "$SAGAX_SSH_CONFIG" <target>`. Pass `--mux` only for several short
-   commands against the same target: it keeps an authenticated master alive for
-   up to 5 minutes, during which certificate expiry does not apply. Never edit
-   `~/.kube/config`, `~/.ssh/config`, or `~/.ssh/known_hosts`, and never copy
-   credentials into the repository or a worktree.
+5. **Isolate every session.** In Codex or other sandboxed agent sessions,
+   always invoke `sagax exec <cluster> -- ...`, `sagax ssh <target> [--mux] --
+   ...`, and `sagax ssh cp ...` directly with plain arguments instead of
+   `export KUBECONFIG="$(sagax use ...)"` or `export SAGAX_SSH_CONFIG="$(sagax
+   ssh use ...)"` (each tool call runs in a fresh shell anyway, and `$(...)`
+   plus bare `kubectl`/`ssh` bypasses the Codex prefix rule). Use
+   `--stdin-file` / `--stdout-file` instead of `<` / `>` redirection. Reserve
+   `export KUBECONFIG=...` and `export SAGAX_SSH_CONFIG=...` for interactive
+   human terminals. Pass `--mux` only for several short commands against the
+   same target: it keeps an authenticated master alive for up to 5 minutes,
+   during which certificate expiry does not apply. Never edit `~/.kube/config`,
+   `~/.ssh/config`, or `~/.ssh/known_hosts`, and never copy credentials into
+   the repository or a worktree.
 6. **Clean up only what you created.** Do not delete broker state or agent
    deployments unless the task explicitly asks for it.
 
@@ -136,10 +150,12 @@ grace period.
 | 6 | `sagax ssh <target> --check` found the node unreachable or a check critical | Health verdict, not a circuit-break. Read `checks` and `error` in the JSON. |
 | 3 | Credentials not reported yet (`credentials_unavailable`, HTTP 409) | The cluster is healthy; the agent re-sends the kubeconfig within its resend interval. Retry later or restart the agent. |
 
-`sagax exec` passes through the child process exit code. A child that returns
-`3` is not necessarily a sagax circuit-break; inspect stderr for the `sagax:`
-prefix. `sagax ssh <target> --check` runs no child command, so its `6` is
-sagax's own.
+`sagax exec`, `sagax ssh <target>`, and `sagax ssh cp` pass through the child
+process exit code. A child that returns `3` is not necessarily a sagax
+circuit-break; inspect stderr for the `sagax:` prefix. When `--stdout-file` is
+set, sagax only redirects child stdout after pre-flight checks succeed; sagax's
+own JSON error output still goes to real stdout and the file is not created.
+`sagax ssh <target> --check` runs no child command, so its `6` is sagax's own.
 
 ## Status and errors
 
@@ -248,7 +264,7 @@ It is a health verdict, not a circuit-break: read `checks` before acting.
   enrollment token and run `SAGAX_ENROLL_TOKEN=<token> sagax login <broker-url>`.
   Never retry a `4`, and never print or log the token.
 
-## Codex approval rules
+## Codex approval rules and sandbox hygiene
 
 If Codex prompts for every `sagax` command because the sandbox blocks network
 access, review and install the bundled rule once:
@@ -259,9 +275,36 @@ sagax rules install --scope user
 ```
 
 Restart Codex after installing. The default rule covers `ls`, `discover`,
-`status`, `use`, `exec`, and `ssh`; it does not cover `login`. The rule matches
-the `sagax` executable only, so a plain `ssh -F "$SAGAX_SSH_CONFIG"` call still
-needs its own approval; prefer `sagax ssh <target>` in a Codex session. Use
-`sagax rules install --scope project` only when the project `.codex` layer is
-trusted, and review the rule first because `allow` also covers `sagax exec`
-(arbitrary `kubectl`) and `sagax ssh` (a shell on cluster nodes).
+`status`, `use`, `exec`, and `ssh` (including `ssh cp`); it does not cover
+`login`. Use `sagax rules install --scope project` only when the project
+`.codex` layer is trusted, and review the rule first because `allow` also
+covers `sagax exec` (arbitrary `kubectl`) and `sagax ssh` (commands and file
+copies on cluster nodes).
+
+Codex only matches a `prefix_rule` on a single simple command segment without
+shell redirection (`<`, `>`, `>>`), pipes (`|`), command substitution
+(`$(...)`), inline environment assignments (`FOO=bar`), or wildcards (`*`, `?`).
+Follow these patterns in a Codex session so routine commands stay inside the
+rule without triggering avoidable approvals:
+
+- **Keep commands direct.** Prefer `sagax exec <cluster> -- ...`,
+  `sagax ssh <target> [--mux] -- ...`, and `sagax ssh cp ...`. Do not use
+  `export KUBECONFIG="$(sagax use ... --print-path)"` or
+  `export SAGAX_SSH_CONFIG="$(sagax ssh use ...)"` in Codex: both use `$(...)`
+  and follow-up bare `kubectl`/`helm`/`ssh` commands do not match the rule.
+- **Place any global flags after the subcommand** (`sagax ls --json`, not
+  `sagax --config ... ls`) so the prefix `["sagax", "<subcommand>"]` matches.
+- **Avoid `<` and `>` redirection.** Use `--stdin-file <path>` and
+  `--stdout-file <path>` on `sagax exec` / `sagax ssh`, or `sagax ssh cp` for
+  file transfers.
+- **Avoid pipes (`sagax ... | grep ...`).** Prefer tool-native filters
+  (`kubectl ... -l ...`, `--field-selector`, `-o jsonpath=...`, `--tail=...`).
+  When you need `rg`, `jq`, or `python3` over large output, save it with
+  `--stdout-file /tmp/out.json` first and inspect `/tmp/out.json` in a second
+  command **inside the sandbox** instead of piping or running
+  `sagax exec <cluster> -- python3 /tmp/script.py` outside the sandbox.
+- **Probe cluster-internal HTTP endpoints without redirection.** From a node,
+  use `sagax ssh <target> --user root -- curl -fsS http://...` (add
+  `--stdin-file` for request bodies and `--stdout-file` for responses); or
+  through the Kubernetes API server service proxy, use
+  `sagax exec <cluster> -- kubectl get --raw /api/v1/namespaces/<ns>/services/<svc>:<port>/proxy/<path>`.

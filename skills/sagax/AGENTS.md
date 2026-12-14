@@ -35,19 +35,28 @@
    `kubectl debug node/<node>` as a recovery channel for such a node; use
    `sagax ssh <target> --user root -- <command>` instead. The check is
    read-only; any command that changes node state needs the user's approval.
-5. **Use session-level isolation.**
-   - For one-off commands prefer `sagax exec <cluster> -- kubectl ...`.
-   - For several commands in one terminal, run
-     `export KUBECONFIG="$(sagax use <cluster> --print-path)"`. This only
-     affects the current session's temporary file and does not interfere with
-     other worktrees or sessions.
-   - For one-off SSH commands prefer `sagax ssh <target> --user root --
-     <command>`. For several short commands on the same target, pass `--mux`
-     (off by default; keeps an authenticated master alive for up to 5 minutes,
-     during which certificate expiry does not apply). Alternatively run
-     `export SAGAX_SSH_CONFIG="$(sagax ssh use <target> --user root)"` and
-     `ssh -F "$SAGAX_SSH_CONFIG" <target>`. Never edit `~/.ssh/config` or
-     `~/.ssh/known_hosts`.
+5. **Use session-level isolation (and Codex prefix-rule hygiene).**
+   - In Codex or other sandboxed agent sessions, always invoke
+     `sagax exec <cluster> -- ...`, `sagax ssh <target> [--mux] -- ...`, and
+     `sagax ssh cp ...` directly as single simple commands. Avoid
+     `export KUBECONFIG="$(sagax use ...)"`, `export SAGAX_SSH_CONFIG="$(sagax
+     ssh use ...)"`, shell redirection (`<`, `>`), pipes (`|`), command
+     substitution (`$(...)`), inline env vars, and globs so Codex prefix rules
+     keep matching.
+   - Use `--stdin-file <path>` and `--stdout-file <path>` on `sagax exec` and
+     `sagax ssh` instead of `<` / `>`, and `sagax ssh cp` to copy files to or
+     from nodes. For large outputs that need `rg`/`jq`/`python3`, save with
+     `--stdout-file /tmp/...` and filter inside the sandbox instead of piping
+     or running analysis scripts outside the sandbox via `sagax exec`.
+   - For interactive human terminals only,
+     `export KUBECONFIG="$(sagax use <cluster> --print-path)"` and
+     `export SAGAX_SSH_CONFIG="$(sagax ssh use <target> --user root)"` with
+     `ssh -F "$SAGAX_SSH_CONFIG" <target>` keep one isolated session file
+     across multiple commands.
+   - Pass `--mux` only for several short SSH commands on the same target (off
+     by default; keeps an authenticated master alive for up to 5 minutes,
+     during which certificate expiry does not apply). Never edit
+     `~/.kube/config`, `~/.ssh/config`, or `~/.ssh/known_hosts`.
 6. **Keep credentials out of artifacts.** Never print a kubeconfig, an SSH
    private key, or an SSH certificate, never commit one, and never copy one
    into a repository or worktree. Sagax writes session files under
