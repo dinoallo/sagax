@@ -52,8 +52,11 @@ token 不内嵌 CA 指纹。`sagax token new --ca ca.crt` 生成的 token 内嵌
 - `~/.config/sagax/config.json`，包含 `broker_url`、`identity_dir`、`ca_file`、
   `cert_file` 和 `key_file`，之后所有命令都不需要任何参数。
 
-证书在进入生命周期最后三分之一时自动续期，续期只使用证书本身，不需要 token。
-`sagax logout` 删除保存的身份；不带 token 的 `sagax login` 只校验已有身份。
+证书在进入生命周期最后三分之一时，任意 `sagax` 命令都会自动续期，续期只使用
+证书本身，不需要 token。如果证书已经过期，只要没有超过 broker 的续期宽限期，
+任意命令仍然可以无 token 续期：CLI 会发送过期证书，并用同一私钥签名的 CSR 证明
+持有私钥。超过宽限期后，才需要一次性 enrollment token。`sagax logout` 删除保存的
+身份；不带 token 的 `sagax login` 只校验已有身份。
 
 签发证书的 CN 来自 enrollment 凭据，而不是 CSR：token 文件模式用 token 的
 `--subject`，TokenReview 模式用 ServiceAccount 用户名。`--name` /

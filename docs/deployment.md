@@ -368,7 +368,9 @@ operator                             user / sagax CLI                sagaxd
 `sagaxd --enroll` requires `--ca-key`, because the broker signs the CLI
 certificates with the CA key, and at least one authentication method:
 `--enroll-token-file` and/or `--enroll-kubernetes`. `--enroll-cert-ttl`
-(default `24h`) sets the lifetime of issued certificates, and
+(default `24h`) sets the lifetime of issued certificates;
+`--enroll-renewal-grace` (default `24h`, `0` disables) sets how long after
+expiry a certificate may renew itself without a token; and
 `--enroll-state-file` persists the per-token use counters across restarts.
 With Helm, use `enrollment.enabled=true` together with
 `enrollment.kubernetes.enabled=true` and/or `enrollment.tokenSecret`.
@@ -438,20 +440,24 @@ under
 ### Renewal, revocation and exit code 4
 
 **Renewal.** When a certificate enters the last third of its lifetime, the
-CLI renews it through `POST /v1/enroll` using the certificate itself. The
-broker only accepts certificates that carry the enrollment marker and are
-inside the renewal window, and it refuses subject changes, so a valid
-identity cannot mint a certificate for somebody else. Agent certificates are
-rejected.
+CLI renews it through `POST /v1/enroll` using the certificate itself. If the
+certificate has already expired, the CLI can still renew it without a token
+by sending the expired certificate in the request body and proving possession
+of the private key with a CSR signed by the same key. The broker accepts this
+only inside `--enroll-renewal-grace` (default `24h`). The broker only accepts
+certificates that carry the enrollment marker, refuses subject changes, and
+rejects agent certificates, so a valid identity cannot mint a certificate for
+somebody else.
 
 **Revocation.** Stop the token, or let the certificate expire. With a 24h
-TTL a revoked certificate lives at most 24h; shorten `--enroll-cert-ttl` for
-a smaller window.
+TTL a revoked certificate lives at most 24h plus the renewal grace period
+(default 24h); shorten `--enroll-cert-ttl` or set
+`--enroll-renewal-grace=0` for a smaller window.
 
 **Exit code 4 (`not authenticated`).** No usable identity, an expired
-certificate, or a broker `401`. The CLI prints a `sagax login` command with
-the broker URL; agents should ask the operator for a token instead of
-retrying.
+certificate beyond the renewal grace period, or a broker `401`. The CLI
+prints a `sagax login` command with the broker URL; agents should ask the
+operator for a token instead of retrying.
 
 ## SSH access to nodes
 
@@ -718,9 +724,13 @@ Authentication, tried in this order:
 1. **Existing client certificate** (renewal): the TLS peer certificate must
    carry the `OU=enrolled` marker and be inside the last third of its
    lifetime. The subject cannot change.
-2. `X-Sagax-Enroll-Token: <token>`: a one-time token from
+2. **Expired certificate in the request body** (`renewal_certificate_pem`):
+   the certificate must carry the `OU=enrolled` marker, be expired for at
+   most `--enroll-renewal-grace`, and the CSR must be signed by the same
+   private key. The subject cannot change.
+3. `X-Sagax-Enroll-Token: <token>`: a one-time token from
    `sagax token new`.
-3. `Authorization: Bearer <jwt>`: a Kubernetes ServiceAccount token validated
+4. `Authorization: Bearer <jwt>`: a Kubernetes ServiceAccount token validated
    through the TokenReview API (requires `--enroll-kubernetes`).
 
 Responses:
@@ -834,8 +844,10 @@ Returns a JSON array of discovery records without kubeconfig contents:
   broker restart. The token may embed the CA fingerprint; treat it as a
   bearer credential for its short lifetime.
 - Issued client certificates are client-auth-only, non-CA, carry the
-  `OU=enrolled` marker, and cannot be used to renew outside the last third of
-  their lifetime. Renewal cannot change the subject.
+  `OU=enrolled` marker, and a valid certificate can be renewed only inside
+  the last third of its lifetime. An expired certificate can renew itself
+  for at most `--enroll-renewal-grace` after expiry, and only with a CSR
+  signed by the same private key. Renewal cannot change the subject.
 - SSH user certificates are signed by a dedicated OpenSSH user CA (the
   `--ssh-user-ca-key` Secret). Anyone with that key can mint any principal, so
   protect it like `ca.key`; keep it in a Secret, never in a values file in

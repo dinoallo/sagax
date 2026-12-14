@@ -130,6 +130,11 @@ type Credentials struct {
 type EnrollRequest struct {
 	CSRPEM  string `json:"csr_pem"`
 	Subject string `json:"subject,omitempty"`
+	// RenewalCertificatePEM is an expired certificate presented for renewal
+	// without a token. The client proves possession of the private key by
+	// signing the CSR with the same key. The broker accepts it only inside
+	// its configured renewal grace period.
+	RenewalCertificatePEM string `json:"renewal_certificate_pem,omitempty"`
 }
 
 // EnrollResponse is the result of a successful enrollment.

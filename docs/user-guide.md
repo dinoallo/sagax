@@ -58,10 +58,14 @@ broker, and stores:
 - `~/.config/sagax/config.json` with `broker_url`, `identity_dir`, `ca_file`,
   `cert_file` and `key_file`, so every later command works with no flags.
 
-The certificate is renewed automatically when it enters the last third of
-its lifetime, using the certificate itself and no token. `sagax logout`
-deletes the stored identity; `sagax login` without a token only verifies an
-existing one.
+The certificate is renewed automatically when a command runs in the last
+third of its lifetime, using the certificate itself and no token. If the
+certificate has already expired, any command still renews it without a token
+as long as the broker's renewal grace period has not elapsed: the CLI sends
+the expired certificate and proves possession of the private key with a CSR.
+After the grace period, a one-time enrollment token is required. `sagax
+logout` deletes the stored identity; `sagax login` without a token only
+verifies an existing one.
 
 The issued common name comes from the enrollment credential, not from the
 CSR: the token's `--subject` with a token file, or the ServiceAccount username

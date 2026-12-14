@@ -152,6 +152,7 @@ Chart 使用针对容器端口的 `tcpSocket` 探针。
 | `serviceAccount.annotations` | map | `{}` | ServiceAccount 注解 |
 | `enrollment.enabled` | bool | `false` | 启用 CLI 证书签发 |
 | `enrollment.certTTL` | string | `24h` | 签发的客户端证书有效期 |
+| `enrollment.renewalGrace` | string | `24h` | 证书过期后可无 token 自续期的时长；`0s` 表示关闭 |
 | `enrollment.tokenSecret` | string | `""` | 包含一次性 token 记录 JSON 的 Secret |
 | `enrollment.tokenKey` | string | `tokens.json` | token Secret 中的 key |
 | `enrollment.kubernetes.enabled` | bool | `false` | 通过 TokenReview 校验 ServiceAccount token |

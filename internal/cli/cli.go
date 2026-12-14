@@ -372,17 +372,24 @@ func runInstructions(args []string, stdout, stderr io.Writer) int {
 	return ExitSuccess
 }
 
-// dialBroker builds the broker client, renewing a near-expiry certificate
-// first. A nil client means the returned exit code should be used.
+// dialBroker builds the broker client, renewing a near-expiry or expired
+// certificate first. A nil client means the returned exit code should be used.
 func dialBroker(ctx context.Context, opts *Options, stderr io.Writer) (*brokerclient.Client, int) {
+	// An expired certificate is still worth renewing: the broker accepts a
+	// proof-of-key-possession renewal for a grace period after expiry. Keep
+	// the error so we can fall back to the actionable login hint if the
+	// renewal is rejected.
+	var expiredErr *localAuthError
 	if opts.CertFile != "" {
 		if err := checkIdentityValid(opts.CertFile); err != nil {
-			printLocalError(stderr, err)
-			if isAuthError(err) {
-				printNotAuthenticatedHint(stderr, opts)
-				return nil, ExitNotAuthenticated
+			if !errors.As(err, &expiredErr) || !expiredErr.expired {
+				printLocalError(stderr, err)
+				if isAuthError(err) {
+					printNotAuthenticatedHint(stderr, opts)
+					return nil, ExitNotAuthenticated
+				}
+				return nil, ExitGeneral
 			}
-			return nil, ExitGeneral
 		}
 	}
 	if opts.CAFile != "" {
@@ -393,6 +400,13 @@ func dialBroker(ctx context.Context, opts *Options, stderr io.Writer) (*brokercl
 		}
 	}
 	ensureFreshIdentity(ctx, opts, stderr)
+	if expiredErr != nil {
+		if err := checkIdentityValid(opts.CertFile); err != nil {
+			printLocalError(stderr, expiredErr)
+			printNotAuthenticatedHint(stderr, opts)
+			return nil, ExitNotAuthenticated
+		}
+	}
 	c, err := brokerclient.New(brokerclient.Config{
 		BaseURL:    opts.BrokerURL,
 		CAFile:     opts.CAFile,

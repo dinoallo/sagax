@@ -77,6 +77,10 @@ type EnrollmentConfig struct {
 	// StateFile persists per-token use counters. Optional; without it the
 	// counters reset when sagaxd restarts.
 	StateFile string
+	// RenewalGrace is how long after expiry an enrolled certificate may
+	// renew itself without a token. Zero disables expired-certificate
+	// renewal.
+	RenewalGrace time.Duration
 	// Kubernetes enables ServiceAccount token enrollment through the
 	// TokenReview API.
 	Kubernetes *identity.KubernetesConfig
@@ -143,6 +147,9 @@ func New(cfg Config) (*Server, error) {
 		if cfg.Enroll.CAKeyFile == "" {
 			return nil, fmt.Errorf("--enroll requires --ca-key")
 		}
+		if cfg.Enroll.RenewalGrace < 0 {
+			return nil, fmt.Errorf("--enroll-renewal-grace must not be negative")
+		}
 		caPEM, err := os.ReadFile(cfg.CAFile)
 		if err != nil {
 			return nil, fmt.Errorf("read CA file: %w", err)
@@ -168,8 +175,8 @@ func New(cfg Config) (*Server, error) {
 		if tokens == nil && k8sAuth == nil {
 			return nil, fmt.Errorf("--enroll requires --enroll-token-file or --enroll-kubernetes")
 		}
-		cfg.Logger.Printf("certificate enrollment enabled (client certificate TTL %s, token file %t, kubernetes %t)",
-			issuer.TTL(), tokens != nil, k8sAuth != nil)
+		cfg.Logger.Printf("certificate enrollment enabled (client certificate TTL %s, renewal grace %s, token file %t, kubernetes %t)",
+			issuer.TTL(), cfg.Enroll.RenewalGrace, tokens != nil, k8sAuth != nil)
 	}
 	var (
 		sshCA     *sshca.CA
@@ -371,7 +378,7 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, api.Error{Error: api.ErrorInvalidCSR, Message: err.Error(), HealthyClusters: []string{}})
 		return
 	}
-	ident, err := s.authenticateEnroll(r, req)
+	ident, err := s.authenticateEnroll(r, req, csr)
 	if err != nil {
 		s.logger.Printf("enroll rejected remote=%s: %v", remoteIP(r.RemoteAddr), err)
 		writeError(w, http.StatusUnauthorized, api.Error{Error: api.ErrorUnauthorized, Message: err.Error(), HealthyClusters: []string{}})
@@ -405,9 +412,12 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 
 // authenticateEnroll resolves the caller identity from the TLS client
 // certificate or an enrollment credential header.
-func (s *Server) authenticateEnroll(r *http.Request, req api.EnrollRequest) (*identity.Identity, error) {
+func (s *Server) authenticateEnroll(r *http.Request, req api.EnrollRequest, csr *x509.CertificateRequest) (*identity.Identity, error) {
 	if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
 		return s.renewalIdentity(r, req)
+	}
+	if req.RenewalCertificatePEM != "" {
+		return s.expiredCertificateIdentity(req.RenewalCertificatePEM, csr)
 	}
 	if token := strings.TrimSpace(r.Header.Get("X-Sagax-Enroll-Token")); token != "" {
 		if s.tokens == nil {
@@ -432,6 +442,9 @@ func (s *Server) renewalIdentity(r *http.Request, req api.EnrollRequest) (*ident
 	if !identity.IsEnrolledCert(peer) {
 		return nil, errors.New("the presented client certificate was not issued by enrollment")
 	}
+	if !time.Now().Before(peer.NotAfter) {
+		return nil, errors.New("client certificate has expired; use the expired-certificate renewal flow")
+	}
 	lifetime := peer.NotAfter.Sub(peer.NotBefore)
 	if lifetime <= 0 {
 		return nil, errors.New("client certificate has an invalid validity period")
@@ -451,6 +464,62 @@ func (s *Server) renewalIdentity(r *http.Request, req api.EnrollRequest) (*ident
 		Name:      subject,
 		Method:    identity.MethodRenewal,
 		ExpiresAt: peer.NotAfter,
+	}, nil
+}
+
+// expiredCertificateIdentity renews an expired enrollment certificate
+// without a token. The caller sends the certificate in the request body and
+// proves possession of the private key by signing the CSR with the same key.
+// The broker accepts it only inside the configured renewal grace period.
+func (s *Server) expiredCertificateIdentity(certPEM string, csr *x509.CertificateRequest) (*identity.Identity, error) {
+	if s.cfg.Enroll.RenewalGrace <= 0 {
+		return nil, errors.New("expired-certificate renewal is not enabled on this broker")
+	}
+	if s.issuer == nil {
+		return nil, errors.New("certificate enrollment is not enabled on this broker")
+	}
+	block, _ := pem.Decode([]byte(certPEM))
+	if block == nil || block.Type != "CERTIFICATE" {
+		return nil, errors.New("renewal_certificate_pem must contain a CERTIFICATE PEM block")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("parse renewal certificate: %w", err)
+	}
+	if !identity.IsEnrolledCert(cert) {
+		return nil, errors.New("the presented certificate was not issued by enrollment")
+	}
+	if cert.Subject.CommonName == "" {
+		return nil, errors.New("renewal certificate has no common name")
+	}
+	now := time.Now().UTC()
+	if !now.After(cert.NotAfter) {
+		return nil, errors.New("certificate is not expired; use the mTLS renewal path")
+	}
+	if expired := now.Sub(cert.NotAfter); expired > s.cfg.Enroll.RenewalGrace {
+		return nil, fmt.Errorf("certificate expired %s ago, beyond the %s renewal grace period; ask the broker operator for an enrollment token",
+			expired.Round(time.Second), s.cfg.Enroll.RenewalGrace)
+	}
+	if !identity.PublicKeyMatches(cert, csr) {
+		return nil, errors.New("the CSR public key does not match the expired certificate")
+	}
+	if csr.Subject.CommonName != "" && csr.Subject.CommonName != cert.Subject.CommonName {
+		return nil, errors.New("renewal cannot change the certificate subject")
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(s.issuer.CACert())
+	if _, err := cert.Verify(x509.VerifyOptions{
+		Roots:       roots,
+		CurrentTime: cert.NotBefore,
+		KeyUsages:   []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}); err != nil {
+		return nil, fmt.Errorf("verify expired certificate: %w", err)
+	}
+	return &identity.Identity{
+		Subject:   cert.Subject.CommonName,
+		Name:      cert.Subject.CommonName,
+		Method:    "expired-cert-renewal",
+		ExpiresAt: cert.NotAfter,
 	}, nil
 }
 

@@ -81,6 +81,11 @@ enrollment:
   enabled: false
   # Lifetime of issued client certificates.
   certTTL: 24h
+  # How long after expiry an enrolled certificate may renew itself without a
+  # token. The CLI sends the expired certificate plus a CSR signed by the
+  # same private key; the broker accepts it only inside this window. Zero
+  # disables expired-certificate renewal.
+  renewalGrace: 24h
   # Name of a Secret that contains the token file. The file is mounted at
   # /etc/sagax/enroll/tokens.json and reloaded when the Secret changes.
   tokenSecret: ""

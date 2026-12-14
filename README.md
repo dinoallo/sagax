@@ -51,7 +51,8 @@ The local `sagax` CLI discovers healthy clusters and materializes a
 - **Certificate enrollment**: CLI users run `sagax login` with a one-time
   token (or a `kubectl create token` ServiceAccount token validated through
   TokenReview) and receive a short-lived client certificate that is renewed
-  automatically. No long-lived client certificate has to be distributed.
+  automatically, including after expiry within the broker's grace period. No
+  long-lived client certificate has to be distributed.
 - **Session isolation**: every CLI session gets its own directory
   `/tmp/sagax-<session>-<cluster>/` with mode `0700` and a `0600` kubeconfig.
   `~/.kube/config` is never touched.
@@ -108,7 +109,8 @@ request, and stores the short-lived certificate under
 `~/.config/sagax/identity/` (mode `0600`). It also writes
 `~/.config/sagax/config.json`, so every later command works with no flags,
 and every Codex session of the same user picks the file up. The certificate
-is renewed automatically.
+is renewed automatically; an expired certificate can still renew itself
+within the broker's grace period.
 
 In the repository where you start Codex, install the embedded skill and rules
 once. Every Codex session started there then discovers clusters and uses

@@ -65,11 +65,12 @@ func startLoginBroker(t *testing.T, certTTL time.Duration) *loginBroker {
 		SweepInterval: 100 * time.Millisecond,
 		Logger:        log.New(io.Discard, "", 0),
 		Enroll: broker.EnrollmentConfig{
-			Enabled:   true,
-			CAKeyFile: filepath.Join(dir, "ca.key"),
-			CertTTL:   certTTL,
-			TokenFile: filepath.Join(dir, "tokens.json"),
-			StateFile: filepath.Join(dir, "enroll-state.json"),
+			Enabled:      true,
+			CAKeyFile:    filepath.Join(dir, "ca.key"),
+			CertTTL:      certTTL,
+			RenewalGrace: time.Hour,
+			TokenFile:    filepath.Join(dir, "tokens.json"),
+			StateFile:    filepath.Join(dir, "enroll-state.json"),
 		},
 	})
 	if err != nil {
@@ -219,6 +220,38 @@ func TestLoginRenewsCertificate(t *testing.T) {
 	after := readNotAfter(t, certPath)
 	if !after.After(before) {
 		t.Fatalf("certificate was not renewed: before=%s after=%s", before, after)
+	}
+	if !strings.Contains(stderr.String(), "renewed client certificate") {
+		t.Fatalf("expected a renewal notice, got: %s", stderr.String())
+	}
+}
+
+func TestLoginRenewsWithExpiredCertificate(t *testing.T) {
+	b := startLoginBroker(t, 2*time.Second)
+	t.Setenv("SAGAX_ENROLL_TOKEN", b.token.String())
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	idDir := filepath.Join(t.TempDir(), "identity")
+	var stdout, stderr bytes.Buffer
+	code := Run(context.Background(), []string{"--config", cfgPath, "--identity-dir", idDir, "login", b.baseURL}, &stdout, &stderr)
+	if code != ExitSuccess {
+		t.Fatalf("login exit %d: %s", code, stderr.String())
+	}
+	certPath := filepath.Join(idDir, "client.crt")
+	before := readNotAfter(t, certPath)
+
+	// Let the certificate expire. The next command must renew it without a
+	// token: the CLI sends the expired certificate in the request body and
+	// proves possession of the private key with the CSR.
+	time.Sleep(3 * time.Second)
+	stdout.Reset()
+	stderr.Reset()
+	code = Run(context.Background(), []string{"--config", cfgPath, "ls", "--json"}, &stdout, &stderr)
+	if code != ExitSuccess {
+		t.Fatalf("ls after expiry exit %d: %s", code, stderr.String())
+	}
+	after := readNotAfter(t, certPath)
+	if !after.After(before) {
+		t.Fatalf("expired certificate was not renewed: before=%s after=%s", before, after)
 	}
 	if !strings.Contains(stderr.String(), "renewed client certificate") {
 		t.Fatalf("expected a renewal notice, got: %s", stderr.String())

@@ -109,6 +109,11 @@ spec:
             - /etc/sagax/tls/ca.key
             - --enroll-cert-ttl
             - {{ .Values.enrollment.certTTL | quote }}
+            {{- /* Absent on --reuse-values upgrades from older charts; empty falls back to the sagaxd default. */}}
+            {{- with .Values.enrollment.renewalGrace }}
+            - --enroll-renewal-grace
+            - {{ . | quote }}
+            {{- end }}
             {{- if .Values.enrollment.tokenSecret }}
             - --enroll-token-file
             - /etc/sagax/enroll/{{ .Values.enrollment.tokenKey }}

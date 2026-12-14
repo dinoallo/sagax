@@ -309,13 +309,20 @@ type EnrollOptions struct {
 	// client certificate in the TLS handshake is the credential.
 	Token string
 	// Method selects the authentication header: "token",
-	// "kubernetes", or "mtls".
+	// "kubernetes", "mtls", or "expired-cert".
 	Method string
+	// RenewalCertificatePEM is an expired certificate sent in the request
+	// body for tokenless renewal. It must not be presented as the TLS
+	// client certificate: the handshake rejects expired certificates.
+	RenewalCertificatePEM []byte
 }
 
 // Enroll calls POST /v1/enroll.
 func (c *Client) Enroll(ctx context.Context, opts EnrollOptions) (*api.EnrollResponse, error) {
-	body, err := json.Marshal(api.EnrollRequest{CSRPEM: string(opts.CSRPEM)})
+	body, err := json.Marshal(api.EnrollRequest{
+		CSRPEM:                string(opts.CSRPEM),
+		RenewalCertificatePEM: string(opts.RenewalCertificatePEM),
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -331,6 +338,8 @@ func (c *Client) Enroll(ctx context.Context, opts EnrollOptions) (*api.EnrollRes
 		req.Header.Set("Authorization", "Bearer "+opts.Token)
 	case "mtls":
 		// The client certificate is the credential.
+	case "expired-cert":
+		// The expired certificate in the request body is the credential.
 	default:
 		return nil, fmt.Errorf("unknown enrollment method %q", opts.Method)
 	}

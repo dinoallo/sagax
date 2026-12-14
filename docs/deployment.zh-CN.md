@@ -339,8 +339,10 @@ operator                             user / sagax CLI                sagaxd
 
 `sagaxd --enroll` 要求提供 `--ca-key`（Broker 用 CA 私钥签发 CLI 证书），并且
 至少启用一种认证方式：`--enroll-token-file` 和/或 `--enroll-kubernetes`。
-`--enroll-cert-ttl`（默认 `24h`）设置签发证书的有效期，`--enroll-state-file`
-把每个 token 的使用计数持久化，重启后仍保留。使用 Helm 时设置
+`--enroll-cert-ttl`（默认 `24h`）设置签发证书的有效期；
+`--enroll-renewal-grace`（默认 `24h`，`0` 表示关闭）设置证书过期后还能无 token
+自续期的时长；`--enroll-state-file` 把每个 token 的使用计数持久化，重启后仍保留。
+使用 Helm 时设置
 `enrollment.enabled=true`，并配合 `enrollment.kubernetes.enabled=true` 和/或
 `enrollment.tokenSecret`。
 
@@ -400,15 +402,18 @@ unset SAGAX_ENROLL_TOKEN
 ### 续期、吊销与退出码 4
 
 **续期。** 证书进入生命周期最后三分之一时，CLI 只用证书本身通过
-`POST /v1/enroll` 续期。Broker 只接受带签发标记且处于续期窗口内的证书，并拒绝
-更改 subject，因此一个有效身份无法为别人签发证书。Agent 证书会被拒绝。
+`POST /v1/enroll` 续期。如果证书已经过期，CLI 仍然可以无 token 续期：把过期证书
+放在请求体里，并用同一私钥签名的 CSR 证明持有私钥。Broker 只在
+`--enroll-renewal-grace`（默认 `24h`）内接受这种方式。Broker 只接受带签发标记的
+证书，拒绝更改 subject，并拒绝 Agent 证书，因此一个有效身份无法为别人签发证书。
 
-**吊销。** 停用 token，或者等证书过期。24h TTL 下被吊销的证书最多再存活 24h；
-需要更小的窗口就缩短 `--enroll-cert-ttl`。
+**吊销。** 停用 token，或者等证书过期。24h TTL 下被吊销的证书最多再存活
+24h 加续期宽限期（默认 24h）；需要更小的窗口就缩短 `--enroll-cert-ttl`，或把
+`--enroll-renewal-grace` 设为 `0`。
 
-**退出码 4（未认证）。** 没有可用身份、证书已过期或 Broker 返回 `401`。CLI
-会打印一条带 Broker URL 的 `sagax login` 命令；Agent 应向运维方索取 token，
-而不是重试。
+**退出码 4（未认证）。** 没有可用身份、证书已超过续期宽限期，或 Broker 返回
+`401`。CLI 会打印一条带 Broker URL 的 `sagax login` 命令；Agent 应向运维方索取
+token，而不是重试。
 
 ## 节点 SSH 访问
 
@@ -650,8 +655,11 @@ ServiceAccount 用户名。CSR 里的 CN 不会被信任，因此为 `alice` 签
 
 1. **已有客户端证书**（续期）：TLS 对端证书必须带 `OU=enrolled` 标记，且处于
    生命周期的最后三分之一内。subject 不能更改。
-2. `X-Sagax-Enroll-Token: <token>`：`sagax token new` 生成的一次性 token。
-3. `Authorization: Bearer <jwt>`：通过 TokenReview API 校验的 Kubernetes
+2. **请求体中的过期证书**（`renewal_certificate_pem`）：证书必须带
+   `OU=enrolled` 标记，过期时间不超过 `--enroll-renewal-grace`，且 CSR 必须由
+   同一私钥签名。subject 不能更改。
+3. `X-Sagax-Enroll-Token: <token>`：`sagax token new` 生成的一次性 token。
+4. `Authorization: Bearer <jwt>`：通过 TokenReview API 校验的 Kubernetes
    ServiceAccount token（需要 `--enroll-kubernetes`）。
 
 响应：
@@ -757,8 +765,9 @@ ServiceAccount 用户名。CSR 里的 CN 不会被信任，因此为 `alice` 签
 - 一次性 token 只保存 SHA-256，带 TTL，默认只能使用一次。配合
   `--enroll-state-file`（PVC）可以让使用计数在 Broker 重启后保留。token 内嵌
   CA 指纹，应在其短暂有效期内视作 bearer 凭据。
-- 签发的客户端证书仅用于 client auth、非 CA、带 `OU=enrolled` 标记，且只能在
-  生命周期最后三分之一内续期，续期不能更改 subject。
+- 签发的客户端证书仅用于 client auth、非 CA、带 `OU=enrolled` 标记，且有效证书
+  只能在生命周期最后三分之一内续期。过期证书最多只能在过期后
+  `--enroll-renewal-grace` 内自续期，且必须由同一私钥签名。续期不能更改 subject。
 - SSH 用户证书由独立的 OpenSSH 用户 CA 签发（`--ssh-user-ca-key` Secret）。
   持有该私钥的人可以签发任意 principal，因此请像保护 `ca.key` 一样保护它：
   放在 Secret 中，不要提交到 git 的 values 文件里；轮换时让新旧公钥在

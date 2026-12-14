@@ -100,6 +100,16 @@ func ParseCSR(pemBytes []byte) (*x509.CertificateRequest, error) {
 	return csr, nil
 }
 
+// PublicKeyMatches reports whether the CSR was signed by the private key
+// corresponding to cert's public key. It is used by expired-certificate
+// renewal to prove that the caller still owns the identity.
+func PublicKeyMatches(cert *x509.Certificate, csr *x509.CertificateRequest) bool {
+	if cert == nil || csr == nil {
+		return false
+	}
+	return publicKeysEqual(cert.PublicKey, csr.PublicKey)
+}
+
 // sanitizeCommonName keeps a short printable label and drops control
 // characters and PEM/JSON-breaking characters.
 func sanitizeCommonName(in string) string {

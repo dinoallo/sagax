@@ -30,7 +30,12 @@ const (
 // localAuthError marks a failure that means "this machine has no usable
 // identity". The CLI maps it to ExitNotAuthenticated so agents stop and ask
 // for an enrollment token instead of retrying.
-type localAuthError struct{ message string }
+type localAuthError struct {
+	message string
+	// expired marks an otherwise readable certificate whose NotAfter has
+	// passed. The CLI uses it to try tokenless renewal before giving up.
+	expired bool
+}
 
 func (e *localAuthError) Error() string { return e.message }
 
@@ -252,6 +257,9 @@ func verifyExistingIdentity(ctx context.Context, opts *Options, stdout, stderr i
 	if _, err := os.Stat(opts.KeyFile); err != nil {
 		return false, nil
 	}
+	// Let an expired certificate renew itself before declaring the identity
+	// unusable. The broker enforces the grace period.
+	ensureFreshIdentity(ctx, opts, stderr)
 	if err := checkIdentityValid(opts.CertFile); err != nil {
 		return false, err
 	}
@@ -434,7 +442,14 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 
 // ensureFreshIdentity renews a stored client certificate when it enters the
 // last third of its lifetime. Renewal uses the existing certificate, so it
-// never prompts and never needs a token.
+// never prompts for a token; an expired certificate can still renew itself
+// for a broker-configured grace period.
+//
+// An already-expired certificate cannot be used in the TLS handshake. In
+// that case the CLI sends the certificate in the request body and proves
+// possession of the private key with a CSR signed by the same key. The
+// broker accepts this only inside its renewal grace period, so a machine
+// that was idle across the expiry can still recover on its next command.
 func ensureFreshIdentity(ctx context.Context, opts *Options, stderr io.Writer) {
 	if opts.CertFile == "" || opts.KeyFile == "" || opts.CAFile == "" {
 		return
@@ -453,7 +468,13 @@ func ensureFreshIdentity(ctx context.Context, opts *Options, stderr io.Writer) {
 	}
 	remaining := time.Until(cert.NotAfter)
 	lifetime := cert.NotAfter.Sub(cert.NotBefore)
-	if remaining <= 0 || lifetime <= 0 || remaining > lifetime/3 {
+	if lifetime <= 0 {
+		return
+	}
+	// A valid certificate renews through mTLS only inside the last third.
+	// An expired certificate renews through the request body, without a
+	// token, as long as the broker's renewal grace period has not elapsed.
+	if remaining > 0 && remaining > lifetime/3 {
 		return
 	}
 	keyPEM, err := os.ReadFile(opts.KeyFile)
@@ -468,21 +489,33 @@ func ensureFreshIdentity(ctx context.Context, opts *Options, stderr io.Writer) {
 	if err != nil {
 		return
 	}
-	client, err := brokerclient.New(brokerclient.Config{
+	enrollCfg := brokerclient.Config{
 		BaseURL:    opts.BrokerURL,
 		CAFile:     opts.CAFile,
-		CertFile:   opts.CertFile,
-		KeyFile:    opts.KeyFile,
 		ServerName: opts.ServerName,
 		Timeout:    opts.Timeout,
 		Insecure:   opts.Insecure,
-	})
+	}
+	enrollOpts := brokerclient.EnrollOptions{CSRPEM: csrPEM, Method: "mtls"}
+	if remaining <= 0 {
+		enrollCfg.AllowNoClientCert = true
+		enrollOpts.Method = "expired-cert"
+		enrollOpts.RenewalCertificatePEM = data
+	} else {
+		enrollCfg.CertFile = opts.CertFile
+		enrollCfg.KeyFile = opts.KeyFile
+	}
+	client, err := brokerclient.New(enrollCfg)
 	if err != nil {
 		return
 	}
-	resp, err := client.Enroll(ctx, brokerclient.EnrollOptions{CSRPEM: csrPEM, Method: "mtls"})
+	resp, err := client.Enroll(ctx, enrollOpts)
 	if err != nil {
-		fmt.Fprintf(stderr, "sagax: client certificate renewal failed: %v (continuing with the existing certificate)\n", err)
+		if remaining <= 0 {
+			fmt.Fprintf(stderr, "sagax: client certificate renewal failed: %v\n", err)
+		} else {
+			fmt.Fprintf(stderr, "sagax: client certificate renewal failed: %v (continuing with the existing certificate)\n", err)
+		}
 		return
 	}
 	if err := writeFileAtomic(opts.CertFile, []byte(resp.CertificatePEM), 0o600); err != nil {
@@ -506,7 +539,10 @@ func checkIdentityValid(certPath string) error {
 		return &localAuthError{message: fmt.Sprintf("parse client certificate: %v", err)}
 	}
 	if time.Now().After(cert.NotAfter) {
-		return &localAuthError{message: fmt.Sprintf("client certificate expired at %s", cert.NotAfter.Format(time.RFC3339))}
+		return &localAuthError{
+			message: fmt.Sprintf("client certificate expired at %s", cert.NotAfter.Format(time.RFC3339)),
+			expired: true,
+		}
 	}
 	return nil
 }

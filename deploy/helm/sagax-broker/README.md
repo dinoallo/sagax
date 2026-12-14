@@ -166,6 +166,7 @@ container port instead.
 | `serviceAccount.annotations` | map | `{}` | ServiceAccount annotations |
 | `enrollment.enabled` | bool | `false` | Enable CLI certificate enrollment |
 | `enrollment.certTTL` | string | `24h` | Lifetime of issued client certificates |
+| `enrollment.renewalGrace` | string | `24h` | How long after expiry a certificate may renew itself without a token; `0s` disables |
 | `enrollment.tokenSecret` | string | `""` | Secret containing the one-time token record JSON |
 | `enrollment.tokenKey` | string | `tokens.json` | Key inside the token Secret |
 | `enrollment.kubernetes.enabled` | bool | `false` | Validate ServiceAccount tokens through TokenReview |

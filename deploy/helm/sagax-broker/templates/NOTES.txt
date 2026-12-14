@@ -36,6 +36,10 @@ pin, so CLI users pass the public broker CA:
 Certificate enrollment is enabled. CLI users run:
   SAGAX_ENROLL_TOKEN=<token> sagax login {{ include "sagax-broker.scheme" . }}://<broker-address>:{{ .Values.service.port }}
 {{- end }}
+{{- $grace := .Values.enrollment.renewalGrace | default "24h" }}
+{{- if and (ne $grace "0") (ne $grace "0s") }}
+Expired certificates renew themselves without a token for {{ $grace }} after expiry.
+{{- end }}
 
 {{- if .Values.enrollment.kubernetes.enabled }}
 Mint a 15-minute enrollment token with kubectl:

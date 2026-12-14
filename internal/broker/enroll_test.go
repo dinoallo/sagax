@@ -221,6 +221,130 @@ func TestEnrollWithTokenAndRenew(t *testing.T) {
 	}
 }
 
+func TestEnrollRenewsWithExpiredCertificate(t *testing.T) {
+	f := startEnrollServer(t, func(cfg *Config) {
+		cfg.Enroll.CertTTL = 2 * time.Second
+		cfg.Enroll.RenewalGrace = time.Hour
+	})
+	defer f.shutdown()
+	ctx := context.Background()
+
+	csr, keyPEM := makeCSR(t, "alice")
+	client := enrollClient(t, f.baseURL, f.bundle, "", "")
+	resp, err := client.Enroll(ctx, brokerclient.EnrollOptions{CSRPEM: csr, Token: f.token.String(), Method: "token"})
+	if err != nil {
+		t.Fatalf("enroll: %v", err)
+	}
+	certFile := filepath.Join(f.dir, "issued.crt")
+	keyFile := filepath.Join(f.dir, "issued.key")
+	if err := os.WriteFile(certFile, []byte(resp.CertificatePEM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyFile, keyPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	issued := enrollClient(t, f.baseURL, f.bundle, certFile, keyFile)
+	if _, err := issued.List(ctx); err != nil {
+		t.Fatalf("list with issued certificate: %v", err)
+	}
+	time.Sleep(3 * time.Second)
+
+	key, err := identity.ParsePrivateKey(keyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renewCSR, err := identity.NewCSR(key, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	renewed, err := client.Enroll(ctx, brokerclient.EnrollOptions{
+		CSRPEM:                renewCSR,
+		Method:                "expired-cert",
+		RenewalCertificatePEM: []byte(resp.CertificatePEM),
+	})
+	if err != nil {
+		t.Fatalf("renew expired certificate: %v", err)
+	}
+	if !renewed.ExpiresAt.After(resp.ExpiresAt) {
+		t.Fatalf("renewed certificate does not extend the expiry: before=%s after=%s", resp.ExpiresAt, renewed.ExpiresAt)
+	}
+	newCertFile := filepath.Join(f.dir, "renewed.crt")
+	if err := os.WriteFile(newCertFile, []byte(renewed.CertificatePEM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	renewedClient := enrollClient(t, f.baseURL, f.bundle, newCertFile, keyFile)
+	if _, err := renewedClient.List(ctx); err != nil {
+		t.Fatalf("list with renewed certificate: %v", err)
+	}
+}
+
+func TestEnrollRejectsExpiredCertificateWithWrongKey(t *testing.T) {
+	f := startEnrollServer(t, func(cfg *Config) {
+		cfg.Enroll.CertTTL = 2 * time.Second
+		cfg.Enroll.RenewalGrace = time.Hour
+	})
+	defer f.shutdown()
+	ctx := context.Background()
+
+	csr, _ := makeCSR(t, "alice")
+	client := enrollClient(t, f.baseURL, f.bundle, "", "")
+	resp, err := client.Enroll(ctx, brokerclient.EnrollOptions{CSRPEM: csr, Token: f.token.String(), Method: "token"})
+	if err != nil {
+		t.Fatalf("enroll: %v", err)
+	}
+	time.Sleep(3 * time.Second)
+
+	otherCSR, _ := makeCSR(t, "alice")
+	_, err = client.Enroll(ctx, brokerclient.EnrollOptions{
+		CSRPEM:                otherCSR,
+		Method:                "expired-cert",
+		RenewalCertificatePEM: []byte(resp.CertificatePEM),
+	})
+	if err == nil {
+		t.Fatal("expected renewal with a different key to be rejected")
+	}
+	if !strings.Contains(err.Error(), "does not match") {
+		t.Fatalf("unexpected renewal error: %v", err)
+	}
+}
+
+func TestEnrollRejectsExpiredCertificateBeyondGrace(t *testing.T) {
+	f := startEnrollServer(t, func(cfg *Config) {
+		cfg.Enroll.CertTTL = 2 * time.Second
+		cfg.Enroll.RenewalGrace = time.Second
+	})
+	defer f.shutdown()
+	ctx := context.Background()
+
+	csr, keyPEM := makeCSR(t, "alice")
+	client := enrollClient(t, f.baseURL, f.bundle, "", "")
+	resp, err := client.Enroll(ctx, brokerclient.EnrollOptions{CSRPEM: csr, Token: f.token.String(), Method: "token"})
+	if err != nil {
+		t.Fatalf("enroll: %v", err)
+	}
+	time.Sleep(3 * time.Second)
+
+	key, err := identity.ParsePrivateKey(keyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renewCSR, err := identity.NewCSR(key, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Enroll(ctx, brokerclient.EnrollOptions{
+		CSRPEM:                renewCSR,
+		Method:                "expired-cert",
+		RenewalCertificatePEM: []byte(resp.CertificatePEM),
+	})
+	if err == nil {
+		t.Fatal("expected renewal beyond the grace period to be rejected")
+	}
+	if !strings.Contains(err.Error(), "grace period") {
+		t.Fatalf("unexpected renewal error: %v", err)
+	}
+}
+
 func TestEnrollRejectsBadCredentials(t *testing.T) {
 	f := startEnrollServer(t, nil)
 	defer f.shutdown()

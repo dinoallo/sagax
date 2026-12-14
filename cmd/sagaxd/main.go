@@ -42,6 +42,7 @@ func run() int {
 		enroll        = flag.Bool("enroll", envBool("SAGAX_ENROLL", false), "enable POST /v1/enroll certificate enrollment")
 		caKey         = flag.String("ca-key", envString("SAGAX_CA_KEY_FILE", ""), "CA private key used to sign enrolled client certificates")
 		enrollTTL     = flag.Duration("enroll-cert-ttl", envDuration("SAGAX_ENROLL_CERT_TTL", 24*time.Hour), "lifetime of enrolled client certificates")
+		enrollGrace   = flag.Duration("enroll-renewal-grace", envDuration("SAGAX_ENROLL_RENEWAL_GRACE", 24*time.Hour), "how long an expired certificate may renew itself without a token (0 disables)")
 		enrollTokens  = flag.String("enroll-token-file", envString("SAGAX_ENROLL_TOKEN_FILE", ""), "JSON file of one-time enrollment token records")
 		enrollState   = flag.String("enroll-state-file", envString("SAGAX_ENROLL_STATE_FILE", ""), "optional file for per-token use counters")
 		enrollK8s     = flag.Bool("enroll-kubernetes", envBool("SAGAX_ENROLL_KUBERNETES", false), "accept Kubernetes ServiceAccount tokens through TokenReview")
@@ -81,6 +82,10 @@ func run() int {
 		}
 		if *enrollTTL <= 0 {
 			fmt.Fprintln(os.Stderr, "sagaxd: --enroll-cert-ttl must be positive")
+			return 2
+		}
+		if *enrollGrace < 0 {
+			fmt.Fprintln(os.Stderr, "sagaxd: --enroll-renewal-grace must not be negative")
 			return 2
 		}
 		if *enrollTokens == "" && !*enrollK8s {
@@ -133,12 +138,13 @@ func run() int {
 		Insecure:                 *insecure,
 		InsecureAllowNonLoopback: *insecureAll,
 		Enroll: broker.EnrollmentConfig{
-			Enabled:    *enroll,
-			CAKeyFile:  *caKey,
-			CertTTL:    *enrollTTL,
-			TokenFile:  *enrollTokens,
-			StateFile:  *enrollState,
-			Kubernetes: k8sEnroll,
+			Enabled:      *enroll,
+			CAKeyFile:    *caKey,
+			CertTTL:      *enrollTTL,
+			RenewalGrace: *enrollGrace,
+			TokenFile:    *enrollTokens,
+			StateFile:    *enrollState,
+			Kubernetes:   k8sEnroll,
 		},
 		SSH: broker.SSHConfig{
 			Enabled:       *ssh,

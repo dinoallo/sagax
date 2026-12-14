@@ -43,7 +43,8 @@ token）；本地 `sagax` CLI 自动发现健康集群，并把凭据写入当�
   可以为隔离的测试环境开启明文模式。
 - **证书签发**：CLI 用户用一次性 token（或通过 TokenReview 校验的
   `kubectl create token` ServiceAccount token）执行 `sagax login`，获得一张
-  自动续期的短期客户端证书，不再需要分发长期客户端证书。
+  自动续期的短期客户端证书（过期后只要在 broker 宽限期内也能自行续期），不再需要
+  分发长期客户端证书。
 - **Session 隔离**：每个 CLI session 拥有独立目录
   `/tmp/sagax-<session>-<cluster>/`（权限 `0700`），其中 kubeconfig 权限为
   `0600`。`~/.kube/config` 永远不会被触碰。
@@ -95,7 +96,8 @@ sagax ls --json
 `sagax login` 在本地生成私钥、提交证书签名请求，并把短期证书存到
 `~/.config/sagax/identity/`（权限 `0600`）。它同时会生成
 `~/.config/sagax/config.json`，之后所有命令都不需要任何参数，同一用户的所有
-Codex session 也都能读到这份配置。证书会自动续期。
+Codex session 也都能读到这份配置。证书会自动续期；过期后只要在 broker 宽限期内，
+也能自行续期。
 
 在启动 Codex 的仓库里安装一次内嵌的 Skill 和规则。之后从这里启动的每个
 Codex session 都会自动发现集群，并使用 session 隔离的凭据：
