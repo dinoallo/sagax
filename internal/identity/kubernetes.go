@@ -31,7 +31,14 @@ type KubernetesConfig struct {
 	TokenFile      string
 	Audience       string
 	ServiceAccount string
-	Timeout        time.Duration
+	// AgentServiceAccount is an optional ServiceAccount username (for example
+	// system:serviceaccount:sagax-system:sagax-agent-enroller) whose tokens
+	// enroll agent certificates (OU=agent) instead of client certificates.
+	AgentServiceAccount string
+	// AgentSubjectPattern constrains the CSR common name for tokens minted by
+	// AgentServiceAccount. Defaults to "*" (any valid non-empty common name).
+	AgentSubjectPattern string
+	Timeout             time.Duration
 	// HTTPClient overrides the API server client, primarily for tests.
 	HTTPClient *http.Client
 }
@@ -60,6 +67,12 @@ func NewKubernetesAuthenticator(cfg KubernetesConfig) (*KubernetesAuthenticator,
 	}
 	if cfg.TokenFile == "" {
 		cfg.TokenFile = defaultKubernetesTokenFile
+	}
+	cfg.ServiceAccount = strings.TrimSpace(cfg.ServiceAccount)
+	cfg.AgentServiceAccount = strings.TrimSpace(cfg.AgentServiceAccount)
+	cfg.AgentSubjectPattern = strings.TrimSpace(cfg.AgentSubjectPattern)
+	if cfg.AgentServiceAccount != "" && cfg.ServiceAccount != "" && cfg.AgentServiceAccount == cfg.ServiceAccount {
+		return nil, errors.New("Kubernetes client and agent enrollment ServiceAccounts must be distinct")
 	}
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 10 * time.Second
@@ -169,15 +182,32 @@ func (k *KubernetesAuthenticator) Authenticate(ctx context.Context, token string
 	if !out.Status.Authenticated {
 		return nil, errors.New("TokenReview did not authenticate the token")
 	}
-	if k.cfg.ServiceAccount != "" && out.Status.User.Username != k.cfg.ServiceAccount {
-		return nil, fmt.Errorf("token belongs to %q, expected %q", out.Status.User.Username, k.cfg.ServiceAccount)
-	}
 	if k.cfg.Audience != "" && !containsString(out.Status.Audiences, k.cfg.Audience) {
 		return nil, fmt.Errorf("token is not valid for audience %q", k.cfg.Audience)
+	}
+	if k.cfg.AgentServiceAccount != "" && out.Status.User.Username == k.cfg.AgentServiceAccount {
+		pattern := k.cfg.AgentSubjectPattern
+		if pattern == "" {
+			pattern = "*"
+		}
+		return &Identity{
+			Subject: pattern,
+			Name:    out.Status.User.Username,
+			Role:    RoleAgent,
+			Groups:  append([]string(nil), out.Status.User.Groups...),
+			Method:  MethodKubernetes,
+		}, nil
+	}
+	if k.cfg.ServiceAccount != "" && out.Status.User.Username != k.cfg.ServiceAccount {
+		if k.cfg.AgentServiceAccount != "" {
+			return nil, fmt.Errorf("token belongs to %q, expected %q or %q", out.Status.User.Username, k.cfg.ServiceAccount, k.cfg.AgentServiceAccount)
+		}
+		return nil, fmt.Errorf("token belongs to %q, expected %q", out.Status.User.Username, k.cfg.ServiceAccount)
 	}
 	return &Identity{
 		Subject: out.Status.User.Username,
 		Name:    out.Status.User.Username,
+		Role:    RoleClient,
 		Groups:  append([]string(nil), out.Status.User.Groups...),
 		Method:  MethodKubernetes,
 	}, nil

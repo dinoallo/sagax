@@ -543,6 +543,86 @@ CLI 会在 `/tmp/sagax-<session>-ssh-<target>/` 下写入 session 级 ed25519 �
   `--ssh-target-retention`（默认 24 小时）之后会被删除，因此节点 Agent 宕机期间
   仍然可以用 `allow_stale` 访问它。
 
+## 独立虚拟机与 Linux 主机（Proxmox VE）
+
+`sagax-agent --ssh-only` 也可以直接部署在没有 Kubernetes 的独立 Linux 主机或
+Proxmox VE 虚拟机上。独立主机上报到 Broker 的独立主机注册表，不会出现在
+`GET /v1/clusters`（`sagax ls`）中，并且支持自动注册与续期独立的短期
+`OU=agent` mTLS 证书。
+
+### 1. 签发 Agent 注册 Token
+
+**在 Kubernetes 部署的 Broker 上（推荐，无需维护 `tokens.json`）：**
+
+开启 `enrollment.enabled=true` 和 `enrollment.kubernetes.enabled=true` 后，
+`sagax-broker` Helm chart 会自动创建一个专用的 `sagax-agent-enroller`
+ServiceAccount（对应 `--enroll-kubernetes-agent-sa`）。直接用 `kubectl` 签发
+短期 token，并取出 Broker CA 的 SHA-256 指纹（或 `ca.crt`）：
+
+```bash
+ENROLL_TOKEN=$(kubectl -n sagax-system create token sagax-agent-enroller \
+  --audience sagax-enroll --duration 15m)
+CA_PIN=$(kubectl -n sagax-system get secret sagax-broker-tls \
+  -o jsonpath='{.data.ca\.crt}' | base64 -d | openssl x509 -outform DER | sha256sum | awk '{print $1}')
+```
+
+**在非 Kubernetes 的 Broker 上（备选 `tokens.json` 模式）：**
+
+```bash
+sagax token new \
+  --role agent \
+  --subject 'pve/*' \
+  --max-uses 20 \
+  --ttl 168h \
+  --ca "$CERT_DIR/ca.crt" \
+  --out tokens.json
+```
+
+并确保 `ssh-policy.json` 放行了对应目标模式：
+
+```json
+{
+  "rules": [
+    { "subjects": ["alice"], "targets": ["pve/*"], "principals": ["root", "ubuntu"] }
+  ]
+}
+```
+
+### 2. 在 VM 上安装或通过 cloud-init 引导
+
+`POST /v1/enroll` 会自动返回 Broker 的 SSH 用户 CA 公钥
+（`ssh_user_ca_public_key`），且 `sagax-agent` 会自动识别 `ENROLL_TOKEN` 是
+Kubernetes ServiceAccount JWT 还是 `sagax1` token：
+
+```bash
+sudo BROKER_URL=https://192.168.128.103:8443 \
+  CA_PIN="$CA_PIN" \
+  ENROLL_TOKEN="$ENROLL_TOKEN" \
+  HOST_GROUP=pve \
+  SSH_USERS=root,ubuntu \
+  AGENT_BIN=./bin/sagax-agent \
+  ./deploy/vm/install.sh
+```
+
+*（如果使用内嵌了 CA 指纹的 `sagax1` token，可省略 `CA_PIN` / `CA_FILE`。）*
+
+独立模式下的 `sagax-agent` 行为：
+
+- 在 `--identity-dir`（`/var/lib/sagax-agent`）下生成本地密钥，换取短期
+  `OU=enrolled, OU=agent` 证书，并在到期前自动续期（VM 休眠/恢复后证书刚过期
+  也可在 `--enroll-renewal-grace` 宽限期内自动无 token 续期）。
+- 将 Broker 返回的 SSH 用户 CA 公钥写入 `--ssh-user-ca-out`
+  （`/etc/ssh/sagax_user_ca.pub`），供 `sshd` 的 `TrustedUserCAKeys` 使用。
+- 未显式设置 `SSH_HOST` 时，自动探测到 `BROKER_URL` 的出站本机 IP（也可用
+  `SSH_INTERFACE=eth0` 指定网卡）。
+- 以 `<host-group>/<hostname>`（未设 `HOST_GROUP` 时为 `<hostname>`）上报到
+  `GET /v1/ssh/targets`，不会污染 `GET /v1/clusters`。
+- 注册得到的 Agent 证书遵循最小权限原则：Broker 禁止其签发 SSH 用户证书，也
+  禁止其读取 Kubernetes 集群凭据。
+
+自动化 PVE 模板引导示例见 `deploy/vm/cloud-init.yaml.example` 和
+`deploy/vm/sagax-agent.service`。
+
 ## Agent 凭据模式
 
 | 模式 | 设置 | 要求 | 凭据 |

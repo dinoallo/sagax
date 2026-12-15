@@ -69,6 +69,17 @@ func (i *Issuer) CACert() *x509.Certificate { return i.caCert }
 // requested extensions are intentionally ignored; the issuer always emits a
 // non-CA, client-auth-only leaf.
 func (i *Issuer) Issue(csr *x509.CertificateRequest, subject string, now time.Time) (certPEM []byte, expiresAt time.Time, err error) {
+	return i.IssueWithRole(csr, subject, RoleClient, now)
+}
+
+// IssueWithRole signs a client or agent certificate for the CSR public key.
+// RoleClient emits OU=enrolled; RoleAgent emits OU=enrolled and OU=agent so
+// the agent can report heartbeats/SSH targets and renew itself over mTLS.
+func (i *Issuer) IssueWithRole(csr *x509.CertificateRequest, subject, role string, now time.Time) (certPEM []byte, expiresAt time.Time, err error) {
+	normalizedRole, err := NormalizeRole(role)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
 	subject = sanitizeCommonName(subject)
 	if subject == "" {
 		subject = sanitizeCommonName(csr.Subject.CommonName)
@@ -86,12 +97,16 @@ func (i *Issuer) Issue(csr *x509.CertificateRequest, subject string, now time.Ti
 	if err != nil {
 		return nil, time.Time{}, err
 	}
+	ous := []string{EnrolledOU}
+	if normalizedRole == RoleAgent {
+		ous = append(ous, AgentOU)
+	}
 	template := &x509.Certificate{
 		SerialNumber: serial,
 		Subject: pkix.Name{
 			CommonName:         subject,
 			Organization:       []string{EnrolledOrg},
-			OrganizationalUnit: []string{EnrolledOU},
+			OrganizationalUnit: ous,
 		},
 		NotBefore:             notBefore,
 		NotAfter:              notAfter,

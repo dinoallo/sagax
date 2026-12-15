@@ -5,6 +5,8 @@ package identity
 
 import (
 	"crypto/x509"
+	"fmt"
+	"strings"
 	"time"
 )
 
@@ -16,9 +18,16 @@ const (
 	MethodRenewal    = "mtls-renewal"
 )
 
+// Enrollment roles distinguish interactive CLI/automation clients from
+// cluster/host agents.
+const (
+	RoleClient = "client"
+	RoleAgent  = "agent"
+)
+
 // EnrolledOrg and EnrolledOU mark certificates issued by this package. The
 // renewal path requires them so that unrelated client certificates (for
-// example an agent certificate signed by the same CA) cannot mint new
+// example a static agent certificate signed by the same CA) cannot mint new
 // identities.
 const (
 	EnrolledOrg = "sagax"
@@ -28,12 +37,29 @@ const (
 	AgentOU = "agent"
 )
 
+// NormalizeRole validates an enrollment role. An empty value defaults to
+// RoleClient for backward compatibility with existing token files.
+func NormalizeRole(role string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "", RoleClient:
+		return RoleClient, nil
+	case RoleAgent:
+		return RoleAgent, nil
+	default:
+		return "", fmt.Errorf("invalid enrollment role %q (want %q or %q)", role, RoleClient, RoleAgent)
+	}
+}
+
 // Identity is the resolved caller of an enrollment request.
 type Identity struct {
 	// Subject is the stable identifier written into the certificate CN.
+	// For agent tokens, Subject may also be a glob pattern (for example
+	// "pve/*") that constrains the CSR common name.
 	Subject string
 	// Name is a human-friendly label used in logs.
 	Name string
+	// Role controls the issued certificate's OU markers (client or agent).
+	Role string
 	// Groups carries optional authorization hints. They are not encoded in
 	// the certificate; the broker resolves them from its own state.
 	Groups []string

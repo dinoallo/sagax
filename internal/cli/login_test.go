@@ -356,3 +356,35 @@ func TestFilteredEnvDropsEnrollToken(t *testing.T) {
 		}
 	}
 }
+
+func TestTokenNewAgentRole(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "tokens.json")
+	var stdout, stderr bytes.Buffer
+	code := Run(context.Background(), []string{
+		"token", "new",
+		"--role", "agent",
+		"--subject", "pve/*",
+		"--max-uses", "10",
+		"--out", out,
+	}, &stdout, &stderr)
+	if code != ExitSuccess {
+		t.Fatalf("token new --role agent exit %d: %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "role:     agent") {
+		t.Fatalf("expected agent role in stdout, got:\n%s", stdout.String())
+	}
+	tf, err := identity.ReadTokenFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tf.Tokens) != 1 || tf.Tokens[0].Role != identity.RoleAgent || tf.Tokens[0].Subject != "pve/*" || tf.Tokens[0].MaxUses != 10 {
+		t.Fatalf("unexpected agent token record: %+v", tf.Tokens)
+	}
+
+	// Reject invalid role.
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run(context.Background(), []string{"token", "new", "--role", "superuser"}, &stdout, &stderr); code == ExitSuccess {
+		t.Fatal("expected invalid role to fail")
+	}
+}

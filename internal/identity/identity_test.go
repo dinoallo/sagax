@@ -337,3 +337,121 @@ func TestKubernetesAuthenticator(t *testing.T) {
 		t.Fatalf("expected audience error, got %v", err)
 	}
 }
+
+func TestNormalizeRoleAndAgentIssuer(t *testing.T) {
+	if role, err := NormalizeRole(""); err != nil || role != RoleClient {
+		t.Fatalf("empty role -> (%q, %v), want (%q, nil)", role, err, RoleClient)
+	}
+	if role, err := NormalizeRole("agent"); err != nil || role != RoleAgent {
+		t.Fatalf("agent role -> (%q, %v), want (%q, nil)", role, err, RoleAgent)
+	}
+	if _, err := NormalizeRole("admin"); err == nil {
+		t.Fatal("expected unknown role to fail")
+	}
+
+	caCert, caKey, _ := testCA(t)
+	issuer, err := NewIssuer(caCert, caKey, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	csrPEM, err := NewCSR(key, "pve/vm-101")
+	if err != nil {
+		t.Fatal(err)
+	}
+	csr, err := ParseCSR(csrPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM, _, err := issuer.IssueWithRole(csr, "pve/vm-101", RoleAgent, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode(certPEM)
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !IsEnrolledCert(cert) {
+		t.Fatal("agent enrolled cert must satisfy IsEnrolledCert")
+	}
+	if !IsAgentCert(cert) {
+		t.Fatal("agent enrolled cert must satisfy IsAgentCert")
+	}
+	if cert.Subject.CommonName != "pve/vm-101" {
+		t.Fatalf("CN = %q, want pve/vm-101", cert.Subject.CommonName)
+	}
+}
+
+func TestKubernetesAuthenticatorAgentRole(t *testing.T) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Spec struct {
+				Token string `json:"token"`
+			} `json:"spec"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch body.Spec.Token {
+		case "client-jwt":
+			_, _ = io.WriteString(w, `{"status":{"authenticated":true,"user":{"username":"system:serviceaccount:sagax-system:sagax-enroller"},"audiences":["sagax-enroll"]}}`)
+		case "agent-jwt":
+			_, _ = io.WriteString(w, `{"status":{"authenticated":true,"user":{"username":"system:serviceaccount:sagax-system:sagax-agent-enroller"},"audiences":["sagax-enroll"]}}`)
+		default:
+			_, _ = io.WriteString(w, `{"status":{"authenticated":true,"user":{"username":"system:serviceaccount:other:intruder"},"audiences":["sagax-enroll"]}}`)
+		}
+	})
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &httptest.Server{Listener: ln, Config: &http.Server{Handler: handler}}
+	srv.Start()
+	defer srv.Close()
+
+	// Reject identical client and agent SAs.
+	if _, err := NewKubernetesAuthenticator(KubernetesConfig{
+		APIServer:           srv.URL,
+		ServiceAccount:      "system:serviceaccount:sagax-system:same",
+		AgentServiceAccount: "system:serviceaccount:sagax-system:same",
+		HTTPClient:          srv.Client(),
+	}); err == nil {
+		t.Fatal("expected identical client and agent SAs to be rejected")
+	}
+
+	auth, err := NewKubernetesAuthenticator(KubernetesConfig{
+		APIServer:           srv.URL,
+		ServiceAccount:      "system:serviceaccount:sagax-system:sagax-enroller",
+		AgentServiceAccount: "system:serviceaccount:sagax-system:sagax-agent-enroller",
+		AgentSubjectPattern: "pve/*",
+		Audience:            "sagax-enroll",
+		HTTPClient:          srv.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientIdent, err := auth.Authenticate(context.Background(), "client-jwt")
+	if err != nil {
+		t.Fatalf("client token: %v", err)
+	}
+	if clientIdent.Role != RoleClient || clientIdent.Subject != "system:serviceaccount:sagax-system:sagax-enroller" {
+		t.Fatalf("unexpected client identity: %+v", clientIdent)
+	}
+
+	agentIdent, err := auth.Authenticate(context.Background(), "agent-jwt")
+	if err != nil {
+		t.Fatalf("agent token: %v", err)
+	}
+	if agentIdent.Role != RoleAgent || agentIdent.Subject != "pve/*" {
+		t.Fatalf("unexpected agent identity: %+v", agentIdent)
+	}
+
+	if _, err := auth.Authenticate(context.Background(), "other-jwt"); err == nil {
+		t.Fatal("expected unknown SA to be rejected")
+	}
+}

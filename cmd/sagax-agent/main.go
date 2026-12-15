@@ -54,6 +54,15 @@ func run() int {
 		once               = flag.Bool("once", false, "send one heartbeat and exit")
 		sshOnly            = flag.Bool("ssh-only", envBool("SSH_ONLY", false), "report SSH targets without loading or minting a kubeconfig")
 		sshHostsValue      = flag.String("ssh-hosts", envString("SSH_HOSTS", ""), "SSH targets as a JSON array or a path to a JSON file")
+		hostGroup          = flag.String("host-group", envString("HOST_GROUP", ""), "logical group prefix (<group>/<node>) for standalone --ssh-only hosts")
+		sshInterface       = flag.String("ssh-interface", envString("SSH_INTERFACE", ""), "network interface for automatic SSH host IP detection")
+		identityDir        = flag.String("identity-dir", envString("IDENTITY_DIR", ""), "directory for enrolled agent certificate, key, and CA")
+		enrollToken        = flag.String("enroll-token", envString("ENROLL_TOKEN", ""), "agent enrollment token (sagax1 token or Kubernetes ServiceAccount JWT)")
+		enrollTokenFile    = flag.String("enroll-token-file", envString("ENROLL_TOKEN_FILE", ""), "path to a file containing an agent enrollment token")
+		enrollAuthMethod   = flag.String("enroll-auth-method", envString("ENROLL_AUTH_METHOD", "auto"), "enrollment credential type: auto, token, or kubernetes")
+		caPin              = flag.String("ca-pin", envString("CA_PIN", ""), "broker CA SHA-256 fingerprint (hex or base64url) for initial enrollment without --ca")
+		enrollSubject      = flag.String("enroll-subject", envString("ENROLL_SUBJECT", ""), "CSR common name override for agent enrollment")
+		sshUserCAOut       = flag.String("ssh-user-ca-out", envString("SSH_USER_CA_OUT", ""), "write the broker's SSH user CA public key to this path on enrollment")
 		showVersion        = flag.Bool("version", false, "print version and exit")
 		tokenServiceAcct   = flag.String("token-service-account", envString("TOKEN_SERVICE_ACCOUNT", agent.DefaultTokenServiceAccount), "service account to mint tokens for (tokenrequest mode)")
 		tokenNamespace     = flag.String("token-namespace", envString("TOKEN_NAMESPACE", ""), "namespace of the token service account (defaults to the pod namespace)")
@@ -110,20 +119,29 @@ func run() int {
 			Timeout:            *timeout,
 			Logger:             logger,
 		},
-		CAFile:         *caFile,
-		CertFile:       *certFile,
-		KeyFile:        *keyFile,
-		ServerName:     *serverName,
-		Insecure:       *insecure,
-		ResendInterval: *resendInterval,
-		Interval:       *interval,
-		Timeout:        *timeout,
-		Labels:         labels,
-		Summary:        *summary,
-		Capabilities:   agent.ParseCapabilities(capabilitiesValue),
-		Once:           *once,
-		SSHOnly:        *sshOnly,
-		SSHHosts:       sshHosts,
+		CAFile:           *caFile,
+		CertFile:         *certFile,
+		KeyFile:          *keyFile,
+		ServerName:       *serverName,
+		Insecure:         *insecure,
+		ResendInterval:   *resendInterval,
+		Interval:         *interval,
+		Timeout:          *timeout,
+		Labels:           labels,
+		Summary:          *summary,
+		Capabilities:     agent.ParseCapabilities(capabilitiesValue),
+		Once:             *once,
+		SSHOnly:          *sshOnly,
+		SSHHosts:         sshHosts,
+		HostGroup:        *hostGroup,
+		SSHInterface:     *sshInterface,
+		IdentityDir:      *identityDir,
+		EnrollToken:      *enrollToken,
+		EnrollTokenFile:  *enrollTokenFile,
+		EnrollAuthMethod: *enrollAuthMethod,
+		CAPin:            *caPin,
+		EnrollSubject:    *enrollSubject,
+		SSHUserCAOut:     *sshUserCAOut,
 	}, logger); err != nil {
 		logger.Printf("agent stopped: %v", err)
 		return 1

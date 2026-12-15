@@ -102,6 +102,14 @@ enrollment:
     # Kubernetes groups that are allowed to mint enrollment tokens for the
     # ServiceAccount above. Empty means only cluster admins can do it.
     issuerGroups: []
+    # ServiceAccount whose tokens enroll agents (OU=agent), for example
+    # standalone Proxmox VE VMs. Empty disables Kubernetes agent enrollment.
+    agentServiceAccountName: sagax-agent-enroller
+    # Optional glob pattern constraining agent CSR common names (default "*").
+    agentSubjectPattern: "*"
+    # Kubernetes groups allowed to mint agent enrollment tokens for
+    # agentServiceAccountName. Empty means only cluster admins can do it.
+    agentIssuerGroups: []
 
 # INSECURE: serve plaintext HTTP without mTLS. For testing only. The Service
 # listens on all interfaces, so enabling it also requires allowNonLoopback,

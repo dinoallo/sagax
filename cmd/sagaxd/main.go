@@ -27,35 +27,37 @@ func main() {
 func run() int {
 	logger := log.New(os.Stderr, "sagaxd: ", log.LstdFlags|log.LUTC)
 	var (
-		listen        = flag.String("listen", ":8443", "listen address")
-		caFile        = flag.String("ca", envString("SAGAX_CA_FILE", ""), "CA bundle used to verify client certificates")
-		certFile      = flag.String("cert", envString("SAGAX_CERT_FILE", ""), "broker server certificate")
-		keyFile       = flag.String("key", envString("SAGAX_KEY_FILE", ""), "broker server key")
-		stateFile     = flag.String("state-file", envString("SAGAX_STATE_FILE", ""), "optional JSON state file (mode 0600)")
-		staleAfter    = flag.Duration("stale-after", 60*time.Second, "heartbeat age after which a cluster is stale")
-		offlineAfter  = flag.Duration("offline-after", 300*time.Second, "heartbeat age after which a cluster is offline")
-		sshRetention  = flag.Duration("ssh-target-retention", 24*time.Hour, "how long an SSH target stays registered after its last heartbeat")
-		sweepInterval = flag.Duration("sweep-interval", 10*time.Second, "status sweeper interval")
-		maxBodyBytes  = flag.Int64("max-body-bytes", 4<<20, "maximum heartbeat request body size")
-		insecure      = flag.Bool("insecure", envBool("SAGAX_INSECURE", false), "INSECURE: serve plaintext HTTP without mTLS (testing only; needs a loopback --listen)")
-		insecureAll   = flag.Bool("insecure-allow-non-loopback", envBool("SAGAX_INSECURE_ALLOW_NON_LOOPBACK", false), "INSECURE: allow --insecure on a non-loopback --listen address")
-		enroll        = flag.Bool("enroll", envBool("SAGAX_ENROLL", false), "enable POST /v1/enroll certificate enrollment")
-		caKey         = flag.String("ca-key", envString("SAGAX_CA_KEY_FILE", ""), "CA private key used to sign enrolled client certificates")
-		enrollTTL     = flag.Duration("enroll-cert-ttl", envDuration("SAGAX_ENROLL_CERT_TTL", 24*time.Hour), "lifetime of enrolled client certificates")
-		enrollGrace   = flag.Duration("enroll-renewal-grace", envDuration("SAGAX_ENROLL_RENEWAL_GRACE", 24*time.Hour), "how long an expired certificate may renew itself without a token (0 disables)")
-		enrollTokens  = flag.String("enroll-token-file", envString("SAGAX_ENROLL_TOKEN_FILE", ""), "JSON file of one-time enrollment token records")
-		enrollState   = flag.String("enroll-state-file", envString("SAGAX_ENROLL_STATE_FILE", ""), "optional file for per-token use counters")
-		enrollK8s     = flag.Bool("enroll-kubernetes", envBool("SAGAX_ENROLL_KUBERNETES", false), "accept Kubernetes ServiceAccount tokens through TokenReview")
-		enrollK8sSA   = flag.String("enroll-kubernetes-sa", envString("SAGAX_ENROLL_KUBERNETES_SA", "system:serviceaccount:sagax-system:sagax-enroller"), "ServiceAccount accepted for enrollment")
-		enrollK8sAud  = flag.String("enroll-kubernetes-audience", envString("SAGAX_ENROLL_KUBERNETES_AUDIENCE", "sagax-enroll"), "required TokenReview audience")
-		enrollK8sAPI  = flag.String("enroll-kubernetes-api-server", envString("SAGAX_ENROLL_KUBERNETES_API_SERVER", ""), "Kubernetes API server (default: in-cluster environment)")
-		enrollK8sCA   = flag.String("enroll-kubernetes-ca-file", envString("SAGAX_ENROLL_KUBERNETES_CA_FILE", ""), "Kubernetes API CA bundle (default: projected service account CA)")
-		enrollK8sTok  = flag.String("enroll-kubernetes-token-file", envString("SAGAX_ENROLL_KUBERNETES_TOKEN_FILE", ""), "broker service account token (default: projected token)")
-		ssh           = flag.Bool("ssh", envBool("SAGAX_SSH", false), "enable SSH target discovery and certificate signing")
-		sshCAKey      = flag.String("ssh-user-ca-key", envString("SAGAX_SSH_USER_CA_KEY_FILE", ""), "OpenSSH user CA private key")
-		sshCertTTL    = flag.Duration("ssh-cert-ttl", envDuration("SAGAX_SSH_CERT_TTL", 0), "lifetime of issued SSH user certificates (default 1h)")
-		sshPolicy     = flag.String("ssh-policy-file", envString("SAGAX_SSH_POLICY_FILE", ""), "JSON policy mapping subjects to SSH targets and principals")
-		showVersion   = flag.Bool("version", false, "print version and exit")
+		listen                = flag.String("listen", ":8443", "listen address")
+		caFile                = flag.String("ca", envString("SAGAX_CA_FILE", ""), "CA bundle used to verify client certificates")
+		certFile              = flag.String("cert", envString("SAGAX_CERT_FILE", ""), "broker server certificate")
+		keyFile               = flag.String("key", envString("SAGAX_KEY_FILE", ""), "broker server key")
+		stateFile             = flag.String("state-file", envString("SAGAX_STATE_FILE", ""), "optional JSON state file (mode 0600)")
+		staleAfter            = flag.Duration("stale-after", 60*time.Second, "heartbeat age after which a cluster is stale")
+		offlineAfter          = flag.Duration("offline-after", 300*time.Second, "heartbeat age after which a cluster is offline")
+		sshRetention          = flag.Duration("ssh-target-retention", 24*time.Hour, "how long an SSH target stays registered after its last heartbeat")
+		sweepInterval         = flag.Duration("sweep-interval", 10*time.Second, "status sweeper interval")
+		maxBodyBytes          = flag.Int64("max-body-bytes", 4<<20, "maximum heartbeat request body size")
+		insecure              = flag.Bool("insecure", envBool("SAGAX_INSECURE", false), "INSECURE: serve plaintext HTTP without mTLS (testing only; needs a loopback --listen)")
+		insecureAll           = flag.Bool("insecure-allow-non-loopback", envBool("SAGAX_INSECURE_ALLOW_NON_LOOPBACK", false), "INSECURE: allow --insecure on a non-loopback --listen address")
+		enroll                = flag.Bool("enroll", envBool("SAGAX_ENROLL", false), "enable POST /v1/enroll certificate enrollment")
+		caKey                 = flag.String("ca-key", envString("SAGAX_CA_KEY_FILE", ""), "CA private key used to sign enrolled client certificates")
+		enrollTTL             = flag.Duration("enroll-cert-ttl", envDuration("SAGAX_ENROLL_CERT_TTL", 24*time.Hour), "lifetime of enrolled client certificates")
+		enrollGrace           = flag.Duration("enroll-renewal-grace", envDuration("SAGAX_ENROLL_RENEWAL_GRACE", 24*time.Hour), "how long an expired certificate may renew itself without a token (0 disables)")
+		enrollTokens          = flag.String("enroll-token-file", envString("SAGAX_ENROLL_TOKEN_FILE", ""), "JSON file of one-time enrollment token records")
+		enrollState           = flag.String("enroll-state-file", envString("SAGAX_ENROLL_STATE_FILE", ""), "optional file for per-token use counters")
+		enrollK8s             = flag.Bool("enroll-kubernetes", envBool("SAGAX_ENROLL_KUBERNETES", false), "accept Kubernetes ServiceAccount tokens through TokenReview")
+		enrollK8sSA           = flag.String("enroll-kubernetes-sa", envString("SAGAX_ENROLL_KUBERNETES_SA", "system:serviceaccount:sagax-system:sagax-enroller"), "ServiceAccount accepted for client enrollment")
+		enrollK8sAgentSA      = flag.String("enroll-kubernetes-agent-sa", envString("SAGAX_ENROLL_KUBERNETES_AGENT_SA", ""), "optional ServiceAccount accepted for agent enrollment (OU=agent)")
+		enrollK8sAgentPattern = flag.String("enroll-kubernetes-agent-subject-pattern", envString("SAGAX_ENROLL_KUBERNETES_AGENT_SUBJECT_PATTERN", "*"), "glob pattern constraining CSR common names for Kubernetes agent enrollment")
+		enrollK8sAud          = flag.String("enroll-kubernetes-audience", envString("SAGAX_ENROLL_KUBERNETES_AUDIENCE", "sagax-enroll"), "required TokenReview audience")
+		enrollK8sAPI          = flag.String("enroll-kubernetes-api-server", envString("SAGAX_ENROLL_KUBERNETES_API_SERVER", ""), "Kubernetes API server (default: in-cluster environment)")
+		enrollK8sCA           = flag.String("enroll-kubernetes-ca-file", envString("SAGAX_ENROLL_KUBERNETES_CA_FILE", ""), "Kubernetes API CA bundle (default: projected service account CA)")
+		enrollK8sTok          = flag.String("enroll-kubernetes-token-file", envString("SAGAX_ENROLL_KUBERNETES_TOKEN_FILE", ""), "broker service account token (default: projected token)")
+		ssh                   = flag.Bool("ssh", envBool("SAGAX_SSH", false), "enable SSH target discovery and certificate signing")
+		sshCAKey              = flag.String("ssh-user-ca-key", envString("SAGAX_SSH_USER_CA_KEY_FILE", ""), "OpenSSH user CA private key")
+		sshCertTTL            = flag.Duration("ssh-cert-ttl", envDuration("SAGAX_SSH_CERT_TTL", 0), "lifetime of issued SSH user certificates (default 1h)")
+		sshPolicy             = flag.String("ssh-policy-file", envString("SAGAX_SSH_POLICY_FILE", ""), "JSON policy mapping subjects to SSH targets and principals")
+		showVersion           = flag.Bool("version", false, "print version and exit")
 	)
 	flag.Parse()
 	if *showVersion {
@@ -94,11 +96,13 @@ func run() int {
 		}
 		if *enrollK8s {
 			k8sEnroll = &identity.KubernetesConfig{
-				APIServer:      *enrollK8sAPI,
-				CAFile:         *enrollK8sCA,
-				TokenFile:      *enrollK8sTok,
-				Audience:       *enrollK8sAud,
-				ServiceAccount: *enrollK8sSA,
+				APIServer:           *enrollK8sAPI,
+				CAFile:              *enrollK8sCA,
+				TokenFile:           *enrollK8sTok,
+				Audience:            *enrollK8sAud,
+				ServiceAccount:      *enrollK8sSA,
+				AgentServiceAccount: *enrollK8sAgentSA,
+				AgentSubjectPattern: *enrollK8sAgentPattern,
 			}
 		}
 	} else if *caKey != "" || *enrollTokens != "" || *enrollK8s {

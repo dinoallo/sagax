@@ -604,6 +604,87 @@ the node is unreachable or a check is critical (see the user guide's
   after its last heartbeat (24 hours with defaults), so it stays available
   to `allow_stale` while its node agent is down.
 
+## Standalone VMs and Linux hosts (Proxmox VE)
+
+`sagax-agent --ssh-only` can also run directly on standalone Linux hosts or
+Proxmox VE VMs without Kubernetes. Standalone hosts report to the broker's
+host registry without creating entries in `GET /v1/clusters` (`sagax ls`), and
+can enroll their own short-lived `OU=agent` mTLS certificates automatically.
+
+### 1. Mint an agent enrollment token
+
+**On a Kubernetes-deployed broker (recommended, no `tokens.json` needed):**
+
+When `enrollment.enabled=true` and `enrollment.kubernetes.enabled=true`, the
+`sagax-broker` Helm chart creates a dedicated `sagax-agent-enroller`
+ServiceAccount (`--enroll-kubernetes-agent-sa`). Mint a short-lived token with
+`kubectl` and grab the broker CA SHA-256 fingerprint (or `ca.crt`):
+
+```bash
+ENROLL_TOKEN=$(kubectl -n sagax-system create token sagax-agent-enroller \
+  --audience sagax-enroll --duration 15m)
+CA_PIN=$(kubectl -n sagax-system get secret sagax-broker-tls \
+  -o jsonpath='{.data.ca\.crt}' | base64 -d | openssl x509 -outform DER | sha256sum | awk '{print $1}')
+```
+
+**On a broker outside Kubernetes (optional `tokens.json` mode):**
+
+```bash
+sagax token new \
+  --role agent \
+  --subject 'pve/*' \
+  --max-uses 20 \
+  --ttl 168h \
+  --ca "$CERT_DIR/ca.crt" \
+  --out tokens.json
+```
+
+Ensure `ssh-policy.json` allows the target pattern:
+
+```json
+{
+  "rules": [
+    { "subjects": ["alice"], "targets": ["pve/*"], "principals": ["root", "ubuntu"] }
+  ]
+}
+```
+
+### 2. Install on a VM or via cloud-init
+
+`POST /v1/enroll` returns the broker's SSH user CA public key
+(`ssh_user_ca_public_key`), and `sagax-agent` auto-detects whether
+`ENROLL_TOKEN` is a Kubernetes ServiceAccount JWT or a `sagax1` token:
+
+```bash
+sudo BROKER_URL=https://192.168.128.103:8443 \
+  CA_PIN="$CA_PIN" \
+  ENROLL_TOKEN="$ENROLL_TOKEN" \
+  HOST_GROUP=pve \
+  SSH_USERS=root,ubuntu \
+  AGENT_BIN=./bin/sagax-agent \
+  ./deploy/vm/install.sh
+```
+
+*(With a `sagax1` token that embeds the CA pin, `CA_PIN` / `CA_FILE` can be omitted.)*
+
+What `sagax-agent` does in standalone mode:
+
+- Generates a local key pair under `--identity-dir` (`/var/lib/sagax-agent`),
+  enrolls for a short-lived `OU=enrolled, OU=agent` certificate, and renews it
+  automatically before expiry (or inside `--enroll-renewal-grace` after VM
+  suspend/resume).
+- Writes the broker's SSH user CA public key to `--ssh-user-ca-out`
+  (`/etc/ssh/sagax_user_ca.pub`) for `sshd`'s `TrustedUserCAKeys`.
+- Auto-detects the outbound IP address toward `BROKER_URL` when `SSH_HOST` is
+  unset (or pin a NIC with `SSH_INTERFACE=eth0`).
+- Reports `<host-group>/<hostname>` (or `<hostname>` if `HOST_GROUP` is empty)
+  to `GET /v1/ssh/targets` without polluting `GET /v1/clusters`.
+- Enrolled agent certificates are least-privilege: the broker forbids them from
+  signing SSH user certificates or downloading Kubernetes cluster credentials.
+
+For automated Proxmox VE templates, see `deploy/vm/cloud-init.yaml.example` and
+`deploy/vm/sagax-agent.service`.
+
 ## Agent credential modes
 
 | Mode | Setting | Requirements | Credential |

@@ -40,7 +40,7 @@ sagax exec <cluster> -- kubectl get nodes
 sagax exec <cluster> --stdin-file /tmp/manifest.yaml -- kubectl apply -f -
 sagax exec <cluster> --stdout-file /tmp/pods.json -- kubectl get pods -A -o json
 
-# Discover SSH targets (nodes) and their live status.
+# Discover SSH targets (Kubernetes nodes and standalone VMs/hosts) and their live status.
 sagax ssh ls --json
 
 # Run a command on a node with a short-lived certificate (preferred in Codex).

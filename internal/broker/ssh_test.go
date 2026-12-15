@@ -387,3 +387,172 @@ func TestServerSSHIntegration(t *testing.T) {
 		t.Fatalf("allow_stale bypassed the host key requirement: %v", err)
 	}
 }
+
+func TestRegistryStandaloneSSHTargets(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "state.json")
+	r, err := NewRegistry(10*time.Second, 30*time.Second, 2*time.Minute, statePath, log.New(io.Discard, "", 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	// Register a cluster target so we can test collision detection.
+	clusterReq := testReq("a", "uid-a", "apiVersion: v1\nkind: Config\n")
+	clusterReq.SSHTargets = []api.SSHTarget{{Name: "a/node-1", Host: "192.0.2.10", Users: []string{"root"}}}
+	r.Upsert(clusterReq, now)
+
+	if _, err := r.UpsertSSHTargets([]api.SSHTarget{{Name: "a/node-1", Host: "192.0.2.99", Users: []string{"root"}}}, now); err == nil {
+		t.Fatal("expected collision with cluster-owned SSH target to fail")
+	}
+
+	// Register standalone targets (grouped and ungrouped).
+	if _, err := r.UpsertSSHTargets([]api.SSHTarget{
+		{Name: "pve/vm-101", Group: "pve", NodeName: "vm-101", Host: "192.0.2.101", Port: 22, Users: []string{"root"}},
+		{Name: "bare-vm", NodeName: "bare-vm", Host: "192.0.2.102", Port: 2222, Users: []string{"ubuntu"}},
+	}, now); err != nil {
+		t.Fatalf("UpsertSSHTargets: %v", err)
+	}
+
+	// Standalone hosts must not pollute the cluster list.
+	clusters := r.List(now)
+	if len(clusters) != 1 || clusters[0].ClusterName != "a" {
+		t.Fatalf("standalone hosts polluted cluster list: %+v", clusters)
+	}
+	targets := r.ListSSHTargets(now)
+	if len(targets) != 3 {
+		t.Fatalf("expected 3 SSH targets, got %+v", targets)
+	}
+	vm, ok := r.GetSSHTarget("pve/vm-101", now)
+	if !ok || vm.ClusterName != "" || vm.Group != "pve" || vm.Status != api.StatusHealthy {
+		t.Fatalf("unexpected standalone target: %+v ok=%v", vm, ok)
+	}
+
+	// Persistence across reload (state v3).
+	reloaded, err := NewRegistry(10*time.Second, 30*time.Second, 2*time.Minute, statePath, log.New(io.Discard, "", 0))
+	if err != nil {
+		t.Fatalf("reload registry: %v", err)
+	}
+	if got := reloaded.ListSSHTargets(now); len(got) != 3 {
+		t.Fatalf("expected 3 reloaded SSH targets, got %+v", got)
+	}
+
+	// Sweeper removes standalone targets after sshTargetRetention.
+	reloaded.Sweep(now.Add(2*time.Minute + time.Second))
+	if got := reloaded.ListSSHTargets(now.Add(2*time.Minute + time.Second)); len(got) != 0 {
+		t.Fatalf("expected all targets pruned after retention, got %+v", got)
+	}
+}
+
+func TestServerStandaloneHostHeartbeatIntegration(t *testing.T) {
+	dir := t.TempDir()
+	bundle, err := testutil.Generate(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshCAKey, _, err := sshca.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshCAFile := filepath.Join(dir, "ssh_user_ca")
+	if err := os.WriteFile(sshCAFile, sshCAKey, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	policyFile := filepath.Join(dir, "ssh-policy.json")
+	if err := os.WriteFile(policyFile, []byte(`{"rules":[{"subjects":["sagax-test-client"],"targets":["pve/*","bare-vm"],"principals":["root","ubuntu"]}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Config{
+		CAFile:        bundle.CAFile,
+		CertFile:      bundle.BrokerCertFile,
+		KeyFile:       bundle.BrokerKeyFile,
+		StaleAfter:    time.Minute,
+		OfflineAfter:  2 * time.Minute,
+		SweepInterval: time.Minute,
+		Logger:        log.New(io.Discard, "", 0),
+		SSH: SSHConfig{
+			Enabled:       true,
+			UserCAKeyFile: sshCAFile,
+			CertTTL:       time.Hour,
+			PolicyFile:    policyFile,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.Serve(ln) }()
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+		<-errCh
+	}()
+
+	baseURL := "https://" + ln.Addr().String()
+	agentClient, err := brokerclient.New(brokerclient.Config{
+		BaseURL: baseURL, CAFile: bundle.CAFile,
+		CertFile: bundle.AgentCertFile, KeyFile: bundle.AgentKeyFile,
+		Timeout: 2 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	userClient, err := brokerclient.New(brokerclient.Config{
+		BaseURL: baseURL, CAFile: bundle.CAFile,
+		CertFile: bundle.ClientCertFile, KeyFile: bundle.ClientKeyFile,
+		Timeout: 2 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	_, hostKey1, err := sshca.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, hostKey2, err := sshca.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := agentClient.Heartbeat(ctx, api.HeartbeatRequest{
+		Capabilities: []string{api.CapabilitySSH},
+		SSHTargets: []api.SSHTarget{
+			{Name: "pve/vm-101", Host: "192.0.2.101", Users: []string{"root"}, HostKey: hostKey1},
+			{Name: "bare-vm", Host: "192.0.2.102", Port: 2222, Users: []string{"ubuntu"}, HostKey: hostKey2},
+		},
+	}); err != nil {
+		t.Fatalf("standalone heartbeat: %v", err)
+	}
+
+	// Cluster discovery must remain empty.
+	clusters, err := userClient.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(clusters) != 0 {
+		t.Fatalf("expected 0 clusters for standalone hosts, got %+v", clusters)
+	}
+
+	// SSH target discovery and signing work for both grouped and bare targets.
+	targets, err := userClient.SSHTargets(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(targets) != 2 {
+		t.Fatalf("expected 2 SSH targets, got %+v", targets)
+	}
+	_, userPub, err := sshca.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := userClient.SignSSH(ctx, api.SSHSignRequest{Target: "pve/vm-101", PublicKey: userPub, Principals: []string{"root"}}); err != nil {
+		t.Fatalf("sign pve/vm-101: %v", err)
+	}
+	if _, err := userClient.SignSSH(ctx, api.SSHSignRequest{Target: "bare-vm", PublicKey: userPub, Principals: []string{"ubuntu"}}); err != nil {
+		t.Fatalf("sign bare-vm: %v", err)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"io"
 	"log"
 	"net"
@@ -18,6 +19,7 @@ import (
 	"github.com/dinoallo/sagax/internal/api"
 	brokerclient "github.com/dinoallo/sagax/internal/client"
 	"github.com/dinoallo/sagax/internal/identity"
+	"github.com/dinoallo/sagax/internal/sshca"
 	"github.com/dinoallo/sagax/internal/testutil"
 )
 
@@ -482,5 +484,296 @@ func TestIssuerMarker(t *testing.T) {
 	}
 	if cert.Subject.CommonName != "alice" || len(cert.Subject.OrganizationalUnit) != 1 {
 		t.Fatalf("unexpected subject: %+v", cert.Subject)
+	}
+}
+
+func TestEnrollAgentTokenRenewalAndLeastPrivilege(t *testing.T) {
+	var agentToken identity.Token
+	var userToken identity.Token
+	var sshUserCAPub string
+	f := startEnrollServer(t, func(cfg *Config) {
+		dir := filepath.Dir(cfg.Enroll.TokenFile)
+		caPEM, err := os.ReadFile(cfg.CAFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		agentToken, err = identity.NewToken(caPEM)
+		if err != nil {
+			t.Fatal(err)
+		}
+		userToken, err = identity.NewToken(caPEM)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tf := identity.TokenFile{Tokens: []identity.TokenRecord{
+			{
+				ID:        agentToken.ID,
+				Hash:      identity.HashSecret(agentToken.Secret),
+				Subject:   "pve/*",
+				Role:      identity.RoleAgent,
+				ExpiresAt: time.Now().Add(time.Hour),
+				MaxUses:   3,
+			},
+			{
+				ID:        userToken.ID,
+				Hash:      identity.HashSecret(userToken.Secret),
+				Subject:   "alice",
+				Role:      identity.RoleClient,
+				ExpiresAt: time.Now().Add(time.Hour),
+				MaxUses:   1,
+			},
+		}}
+		data, err := json.Marshal(tf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cfg.Enroll.TokenFile, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sshCAKey, pub, err := sshca.GenerateKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		sshUserCAPub = pub
+		sshCAFile := filepath.Join(dir, "ssh_user_ca")
+		if err := os.WriteFile(sshCAFile, sshCAKey, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		policyFile := filepath.Join(dir, "ssh-policy.json")
+		if err := os.WriteFile(policyFile, []byte(`{"rules":[{"subjects":["alice"],"targets":["pve/*"],"principals":["root"]}]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg.Enroll.CertTTL = 2 * time.Second
+		cfg.Enroll.RenewalGrace = time.Hour
+		cfg.SSH = SSHConfig{
+			Enabled:       true,
+			UserCAKeyFile: sshCAFile,
+			CertTTL:       time.Hour,
+			PolicyFile:    policyFile,
+		}
+	})
+	defer f.shutdown()
+	ctx := context.Background()
+
+	// Seed a K8s cluster so we can verify an agent cert cannot read its kubeconfig.
+	staticClient, err := brokerclient.New(brokerclient.Config{
+		BaseURL:  f.baseURL,
+		CAFile:   f.bundle.CAFile,
+		CertFile: f.bundle.ClientCertFile,
+		KeyFile:  f.bundle.ClientKeyFile,
+		Timeout:  2 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := staticClient.Heartbeat(ctx, testReq("k8s-a", "uid-k8s-a", "apiVersion: v1\nkind: Config\n")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Wrong subject outside the agent token's glob pattern must be rejected.
+	badCSR, _ := makeCSR(t, "other/vm-1")
+	pinnedClient, err := brokerclient.New(brokerclient.Config{
+		BaseURL:           f.baseURL,
+		CAPin:             agentToken.CAPin,
+		AllowNoClientCert: true,
+		Timeout:           2 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pinnedClient.Enroll(ctx, brokerclient.EnrollOptions{
+		CSRPEM: badCSR, Token: agentToken.String(), Method: "token",
+	}); err == nil {
+		t.Fatal("expected agent enrollment outside glob pattern to be rejected")
+	}
+
+	// Matching subject enrolls an agent cert and returns the SSH user CA public key.
+	csr, keyPEM := makeCSR(t, "pve/vm-101")
+	resp, err := pinnedClient.Enroll(ctx, brokerclient.EnrollOptions{
+		CSRPEM: csr, Token: agentToken.String(), Method: "token",
+	})
+	if err != nil {
+		t.Fatalf("enroll agent: %v", err)
+	}
+	if resp.Role != identity.RoleAgent || resp.Subject != "pve/vm-101" {
+		t.Fatalf("unexpected enroll response: role=%q subject=%q", resp.Role, resp.Subject)
+	}
+	if resp.SSHUserCAPublicKey != sshUserCAPub {
+		t.Fatalf("ssh_user_ca_public_key = %q, want %q", resp.SSHUserCAPublicKey, sshUserCAPub)
+	}
+	block, _ := pem.Decode([]byte(resp.CertificatePEM))
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !identity.IsEnrolledCert(cert) || !identity.IsAgentCert(cert) {
+		t.Fatalf("enrolled agent cert missing required OUs: %+v", cert.Subject.OrganizationalUnit)
+	}
+
+	certFile := filepath.Join(f.dir, "enrolled-agent.crt")
+	keyFile := filepath.Join(f.dir, "enrolled-agent.key")
+	caFile := filepath.Join(f.dir, "enrolled-ca.crt")
+	if err := os.WriteFile(certFile, []byte(resp.CertificatePEM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyFile, keyPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(caFile, []byte(resp.CAPEM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	agentClient, err := brokerclient.New(brokerclient.Config{
+		BaseURL:  f.baseURL,
+		CAFile:   caFile,
+		CertFile: certFile,
+		KeyFile:  keyFile,
+		Timeout:  2 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Enrolled agent can report a standalone SSH host without creating a cluster.
+	_, hostKey, err := sshca.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := agentClient.Heartbeat(ctx, api.HeartbeatRequest{
+		Capabilities: []string{api.CapabilitySSH},
+		SSHTargets: []api.SSHTarget{{
+			Name:    "pve/vm-101",
+			Host:    "192.0.2.101",
+			Users:   []string{"root"},
+			HostKey: hostKey,
+		}},
+	}); err != nil {
+		t.Fatalf("standalone heartbeat with enrolled agent cert: %v", err)
+	}
+
+	// Enrolled agent cannot download cluster-admin credentials.
+	_, err = agentClient.Credentials(ctx, "k8s-a")
+	var ae *brokerclient.APIError
+	if !errors.As(err, &ae) || ae.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for agent reading cluster credentials, got %v", err)
+	}
+
+	// Enrolled agent cannot sign SSH user certificates.
+	_, userPub, err := sshca.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = agentClient.SignSSH(ctx, api.SSHSignRequest{Target: "pve/vm-101", PublicKey: userPub})
+	if !errors.As(err, &ae) || ae.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for agent signing SSH cert, got %v", err)
+	}
+
+	// Wait until the agent certificate expires, then verify expired-cert renewal preserves OU=agent.
+	time.Sleep(3 * time.Second)
+	renewResp, err := enrollClient(t, f.baseURL, f.bundle, "", "").Enroll(ctx, brokerclient.EnrollOptions{
+		CSRPEM:                csr,
+		Method:                "expired-cert",
+		RenewalCertificatePEM: []byte(resp.CertificatePEM),
+	})
+	if err != nil {
+		t.Fatalf("expired agent renewal: %v", err)
+	}
+	if renewResp.Role != identity.RoleAgent {
+		t.Fatalf("renewed role = %q, want %q", renewResp.Role, identity.RoleAgent)
+	}
+	rBlock, _ := pem.Decode([]byte(renewResp.CertificatePEM))
+	rCert, err := x509.ParseCertificate(rBlock.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !identity.IsEnrolledCert(rCert) || !identity.IsAgentCert(rCert) {
+		t.Fatalf("renewed agent cert lost required OUs: %+v", rCert.Subject.OrganizationalUnit)
+	}
+}
+
+func TestEnrollWithKubernetesAgentToken(t *testing.T) {
+	k8s := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Spec struct {
+				Token string `json:"token"`
+			} `json:"spec"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Spec.Token {
+		case "agent-sa-jwt":
+			_, _ = io.WriteString(w, `{"status":{"authenticated":true,"user":{"username":"system:serviceaccount:sagax-system:sagax-agent-enroller"},"audiences":["sagax-enroll"]}}`)
+		case "user-sa-jwt":
+			_, _ = io.WriteString(w, `{"status":{"authenticated":true,"user":{"username":"system:serviceaccount:sagax-system:sagax-enroller"},"audiences":["sagax-enroll"]}}`)
+		default:
+			_, _ = io.WriteString(w, `{"status":{"authenticated":false}}`)
+		}
+	})
+	k8sLn, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	k8sSrv := &http.Server{Handler: k8s}
+	go func() { _ = k8sSrv.Serve(k8sLn) }()
+	defer func() { _ = k8sSrv.Close() }()
+
+	f := startEnrollServer(t, func(cfg *Config) {
+		cfg.Enroll.TokenFile = ""
+		cfg.Enroll.Kubernetes = &identity.KubernetesConfig{
+			APIServer:           "http://" + k8sLn.Addr().String(),
+			ServiceAccount:      "system:serviceaccount:sagax-system:sagax-enroller",
+			AgentServiceAccount: "system:serviceaccount:sagax-system:sagax-agent-enroller",
+			AgentSubjectPattern: "pve/*",
+			Audience:            "sagax-enroll",
+			HTTPClient:          &http.Client{Timeout: time.Second},
+		}
+	})
+	defer f.shutdown()
+	ctx := context.Background()
+	client := enrollClient(t, f.baseURL, f.bundle, "", "")
+
+	// Agent SA JWT with matching CSR CN enrolls as OU=agent.
+	agentCSR, _ := makeCSR(t, "pve/vm-301")
+	resp, err := client.Enroll(ctx, brokerclient.EnrollOptions{
+		CSRPEM: agentCSR, Token: "agent-sa-jwt", Method: "kubernetes",
+	})
+	if err != nil {
+		t.Fatalf("k8s agent enroll: %v", err)
+	}
+	if resp.Role != identity.RoleAgent || resp.Subject != "pve/vm-301" {
+		t.Fatalf("unexpected k8s agent enroll response: role=%q subject=%q", resp.Role, resp.Subject)
+	}
+	block, _ := pem.Decode([]byte(resp.CertificatePEM))
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !identity.IsEnrolledCert(cert) || !identity.IsAgentCert(cert) {
+		t.Fatalf("k8s agent cert missing OUs: %+v", cert.Subject.OrganizationalUnit)
+	}
+
+	// CSR CN outside AgentSubjectPattern is rejected.
+	badCSR, _ := makeCSR(t, "other/vm-301")
+	if _, err := client.Enroll(ctx, brokerclient.EnrollOptions{
+		CSRPEM: badCSR, Token: "agent-sa-jwt", Method: "kubernetes",
+	}); err == nil {
+		t.Fatal("expected k8s agent CSR outside pattern to be rejected")
+	}
+
+	// Client SA JWT still enrolls as client (no OU=agent).
+	userResp, err := client.Enroll(ctx, brokerclient.EnrollOptions{
+		CSRPEM: agentCSR, Token: "user-sa-jwt", Method: "kubernetes",
+	})
+	if err != nil {
+		t.Fatalf("k8s client enroll: %v", err)
+	}
+	uBlock, _ := pem.Decode([]byte(userResp.CertificatePEM))
+	uCert, err := x509.ParseCertificate(uBlock.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if identity.IsAgentCert(uCert) {
+		t.Fatalf("client SA must never receive OU=agent: %+v", uCert.Subject.OrganizationalUnit)
 	}
 }

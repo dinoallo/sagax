@@ -42,9 +42,14 @@ Expired certificates renew themselves without a token for {{ $grace }} after exp
 {{- end }}
 
 {{- if .Values.enrollment.kubernetes.enabled }}
-Mint a 15-minute enrollment token with kubectl:
+Mint a 15-minute CLI enrollment token with kubectl:
   kubectl -n {{ .Release.Namespace }} create token {{ .Values.enrollment.kubernetes.serviceAccountName }} \
     --audience {{ .Values.enrollment.kubernetes.audience }} --duration 15m
+{{- with .Values.enrollment.kubernetes.agentServiceAccountName }}
+Mint a 15-minute standalone host/VM agent enrollment token with kubectl:
+  kubectl -n {{ $.Release.Namespace }} create token {{ . }} \
+    --audience {{ $.Values.enrollment.kubernetes.audience }} --duration 15m
+{{- end }}
 {{- end }}
 {{- if .Values.enrollment.tokenSecret }}
 One-time tokens can also be minted locally and applied to the

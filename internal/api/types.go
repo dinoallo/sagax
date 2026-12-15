@@ -29,6 +29,7 @@ const (
 	ErrorInvalidRequest        = "invalid_request"
 	ErrorInvalidKubeconfig     = "invalid_kubeconfig"
 	ErrorUnauthorized          = "unauthorized"
+	ErrorForbidden             = "forbidden"
 	ErrorEnrollRejected        = "enrollment_rejected"
 	ErrorInvalidCSR            = "invalid_csr"
 	ErrorNotFound              = "not_found"
@@ -42,15 +43,19 @@ const (
 )
 
 // HeartbeatRequest is the payload sent by sagax-agent.
+//
+// Cluster heartbeats carry ClusterName and ClusterUID (and optionally
+// Kubeconfig and/or cluster-scoped SSHTargets). Standalone host heartbeats
+// omit ClusterName and ClusterUID and carry only SSHTargets.
 type HeartbeatRequest struct {
-	ClusterName  string            `json:"cluster_name"`
-	ClusterUID   string            `json:"cluster_uid"`
-	APIServer    string            `json:"api_server"`
-	Namespace    string            `json:"namespace"`
+	ClusterName  string            `json:"cluster_name,omitempty"`
+	ClusterUID   string            `json:"cluster_uid,omitempty"`
+	APIServer    string            `json:"api_server,omitempty"`
+	Namespace    string            `json:"namespace,omitempty"`
 	Labels       map[string]string `json:"labels,omitempty"`
 	Summary      string            `json:"summary,omitempty"`
 	Capabilities []string          `json:"capabilities,omitempty"`
-	// Kubeconfig is optional: omitted when unchanged.
+	// Kubeconfig is optional: omitted when unchanged or in standalone mode.
 	Kubeconfig string `json:"kubeconfig,omitempty"`
 	// SSHTargets reports the SSH hosts reachable through this agent. Omitted
 	// when the agent does not manage SSH targets. Existing targets are kept
@@ -78,7 +83,8 @@ type Cluster struct {
 // SSH private keys.
 type SSHTarget struct {
 	Name         string            `json:"name"`
-	ClusterName  string            `json:"cluster_name"`
+	ClusterName  string            `json:"cluster_name,omitempty"`
+	Group        string            `json:"group,omitempty"`
 	NodeName     string            `json:"node_name,omitempty"`
 	Host         string            `json:"host"`
 	Port         int               `json:"port,omitempty"`
@@ -145,7 +151,12 @@ type EnrollResponse struct {
 	// trust anchor for subsequent broker connections.
 	CAPEM     string    `json:"ca_pem"`
 	Subject   string    `json:"subject"`
+	Role      string    `json:"role,omitempty"`
 	ExpiresAt time.Time `json:"expires_at"`
+	// SSHUserCAPublicKey is the broker's OpenSSH user CA public key in
+	// authorized_keys form when SSH signing is enabled on the broker. Agents
+	// can write it directly to TrustedUserCAKeys during VM bootstrap.
+	SSHUserCAPublicKey string `json:"ssh_user_ca_public_key,omitempty"`
 }
 
 // Error is the actionable JSON error payload returned by sagaxd.

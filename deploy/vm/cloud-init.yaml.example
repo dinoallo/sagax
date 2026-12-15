@@ -1,0 +1,71 @@
+#cloud-config
+# Example Proxmox VE cloud-init snippet for onboarding a standalone Linux VM
+# to sagaxd with agent enrollment (no Kubernetes cluster required).
+#
+# Before booting VMs:
+#   1. Mint a short-lived agent enrollment token on a Kubernetes-deployed broker:
+#      kubectl -n sagax-system create token sagax-agent-enroller --audience sagax-enroll --duration 15m
+#      And compute the broker CA SHA-256 fingerprint:
+#      kubectl -n sagax-system get secret sagax-broker-tls -o jsonpath='{.data.ca\.crt}' | base64 -d | openssl x509 -outform DER | sha256sum
+#      (Alternatively, on a non-K8s broker use `sagax token new --role agent --subject 'pve/*' --ca ca.crt` and omit CA_PIN.)
+#   2. Allow the target pattern in ssh-policy.json (e.g. "targets": ["pve/*"]).
+#   3. Replace the placeholders below and host sagax-agent binary at an internal URL.
+
+write_files:
+  - path: /etc/sagax/agent.env
+    permissions: "0600"
+    content: |
+      BROKER_URL=https://192.168.128.103:8443
+      CA_PIN=sha256:<64-char-hex-sha256-of-broker-ca-der>
+      HOST_GROUP=pve
+      SSH_PORT=22
+      SSH_USERS=root,ubuntu
+      LABELS=hypervisor=pve
+
+  - path: /etc/sagax/enroll.token
+    permissions: "0600"
+    content: |
+      <kubernetes-serviceaccount-jwt-or-sagax1-token>
+
+  - path: /etc/ssh/sshd_config.d/sagax.conf
+    permissions: "0644"
+    content: |
+      TrustedUserCAKeys /etc/ssh/sagax_user_ca.pub
+
+  - path: /etc/systemd/system/sagax-agent.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Sagax Standalone Host Agent
+      After=network-online.target sshd.service ssh.service
+      Wants=network-online.target
+
+      [Service]
+      Type=simple
+      EnvironmentFile=/etc/sagax/agent.env
+      ExecStart=/usr/local/bin/sagax-agent \
+        --ssh-only \
+        --identity-dir=/var/lib/sagax-agent \
+        --enroll-token-file=/etc/sagax/enroll.token \
+        --ssh-user-ca-out=/etc/ssh/sagax_user_ca.pub
+      StateDirectory=sagax-agent
+      StateDirectoryMode=0700
+      Restart=always
+      RestartSec=5
+      NoNewPrivileges=true
+      ProtectSystem=strict
+      ProtectHome=true
+      ReadWritePaths=/var/lib/sagax-agent /etc/ssh
+      PrivateTmp=true
+
+      [Install]
+      WantedBy=multi-user.target
+
+runcmd:
+  - curl -fsSL https://internal.example.com/sagax/sagax-agent-linux-amd64 -o /usr/local/bin/sagax-agent
+  - chmod 0755 /usr/local/bin/sagax-agent
+  - /usr/local/bin/sagax-agent --ssh-only --once --identity-dir=/var/lib/sagax-agent --enroll-token-file=/etc/sagax/enroll.token --ssh-user-ca-out=/etc/ssh/sagax_user_ca.pub
+  - rm -f /etc/sagax/enroll.token
+  - sshd -t && (systemctl reload sshd || systemctl reload ssh)
+  - systemctl daemon-reload
+  - systemctl enable --now sagax-agent.service

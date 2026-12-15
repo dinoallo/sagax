@@ -65,7 +65,10 @@
             "enabled": { "type": "boolean" },
             "serviceAccountName": { "type": "string" },
             "audience": { "type": "string" },
-            "issuerGroups": { "type": "array" }
+            "issuerGroups": { "type": "array" },
+            "agentServiceAccountName": { "type": "string" },
+            "agentSubjectPattern": { "type": "string" },
+            "agentIssuerGroups": { "type": "array" }
           }
         }
       }

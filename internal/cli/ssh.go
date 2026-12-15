@@ -633,15 +633,22 @@ func printSSHTargetTable(w io.Writer, targets []api.SSHTarget) {
 		return
 	}
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "NAME\tCLUSTER\tNODE\tSTATUS\tLAST_SEEN\tHOST\tPORT\tUSERS\tHOST_KEY\tLABELS")
+	fmt.Fprintln(tw, "NAME\tCLUSTER/GROUP\tNODE\tSTATUS\tLAST_SEEN\tHOST\tPORT\tUSERS\tHOST_KEY\tLABELS")
 	for _, target := range targets {
 		labels := make([]string, 0, len(target.Labels))
 		for k, v := range target.Labels {
 			labels = append(labels, k+"="+v)
 		}
 		sort.Strings(labels)
+		scope := target.ClusterName
+		if scope == "" {
+			scope = target.Group
+		}
+		if scope == "" {
+			scope = "-"
+		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\n",
-			target.Name, target.ClusterName, target.NodeName, target.Status, age(target.LastSeenAt),
+			target.Name, scope, target.NodeName, target.Status, age(target.LastSeenAt),
 			target.Host, target.Port, strings.Join(target.Users, ","), sshFingerprint(target.HostKey), strings.Join(labels, ","))
 	}
 	_ = tw.Flush()

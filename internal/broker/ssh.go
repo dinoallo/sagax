@@ -197,14 +197,20 @@ func containsString(values []string, want string) bool {
 
 // validateSSHTargets normalizes and validates the SSH targets carried by a
 // heartbeat. It mutates the request so the registry stores normalized values.
+//
+// Cluster heartbeats require targets named "<cluster_name>/<node>".
+// Standalone host heartbeats (empty ClusterName) accept either "<node>" or
+// "<group>/<node>".
 func validateSSHTargets(req *api.HeartbeatRequest) string {
 	if len(req.SSHTargets) == 0 {
 		return ""
 	}
+	clusterName := strings.TrimSpace(req.ClusterName)
 	seen := make(map[string]bool, len(req.SSHTargets))
 	for i := range req.SSHTargets {
 		target := &req.SSHTargets[i]
 		target.Name = strings.TrimSpace(target.Name)
+		target.Group = strings.TrimSpace(target.Group)
 		target.Host = strings.TrimSpace(target.Host)
 		target.NodeName = strings.TrimSpace(target.NodeName)
 		if target.Name == "" {
@@ -213,11 +219,17 @@ func validateSSHTargets(req *api.HeartbeatRequest) string {
 		if len(target.Name) > 128 {
 			return "ssh_targets[].name is too long"
 		}
-		if !strings.HasPrefix(target.Name, req.ClusterName+"/") {
-			return fmt.Sprintf("ssh_targets[].name %q must be prefixed with cluster name %q followed by '/'", target.Name, req.ClusterName)
-		}
-		if !validSSHTargetNode(strings.TrimPrefix(target.Name, req.ClusterName+"/")) {
-			return fmt.Sprintf("ssh_targets[].name %q has an invalid node segment", target.Name)
+		if clusterName != "" {
+			if !strings.HasPrefix(target.Name, clusterName+"/") {
+				return fmt.Sprintf("ssh_targets[].name %q must be prefixed with cluster name %q followed by '/'", target.Name, clusterName)
+			}
+			if !validSSHTargetNode(strings.TrimPrefix(target.Name, clusterName+"/")) {
+				return fmt.Sprintf("ssh_targets[].name %q has an invalid node segment", target.Name)
+			}
+		} else {
+			if reason := validateStandaloneTargetName(target); reason != "" {
+				return reason
+			}
 		}
 		if seen[target.Name] {
 			return fmt.Sprintf("duplicate ssh target %q", target.Name)
@@ -260,4 +272,32 @@ func validSSHTargetNode(node string) bool {
 		}
 	}
 	return true
+}
+
+func validateStandaloneTargetName(target *api.SSHTarget) string {
+	target.ClusterName = ""
+	if strings.Contains(target.Name, "/") {
+		group, node, ok := strings.Cut(target.Name, "/")
+		if !ok || strings.Contains(node, "/") || !validSSHTargetNode(group) || !validSSHTargetNode(node) {
+			return fmt.Sprintf("ssh_targets[].name %q must be <node> or <group>/<node>", target.Name)
+		}
+		if target.Group != "" && target.Group != group {
+			return fmt.Sprintf("ssh_targets[].group %q does not match target name prefix %q", target.Group, group)
+		}
+		target.Group = group
+		if target.NodeName == "" {
+			target.NodeName = node
+		}
+		return ""
+	}
+	if !validSSHTargetNode(target.Name) {
+		return fmt.Sprintf("ssh_targets[].name %q has an invalid node segment", target.Name)
+	}
+	if target.Group != "" && !validSSHTargetNode(target.Group) {
+		return fmt.Sprintf("ssh_targets[].group %q is invalid", target.Group)
+	}
+	if target.NodeName == "" {
+		target.NodeName = target.Name
+	}
+	return ""
 }

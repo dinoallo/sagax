@@ -16,9 +16,9 @@ import (
 )
 
 const (
-	stateVersion = 2
-	// legacyStateVersion is accepted when loading a pre-SSH state file.
-	legacyStateVersion = 1
+	stateVersion = 3
+	// minStateVersion is the oldest on-disk state version still loaded.
+	minStateVersion = 1
 )
 
 // Record is the mutable server-side state for one registered cluster.
@@ -44,8 +44,10 @@ type Record struct {
 // Registry stores cluster records in memory and optionally mirrors them to a
 // JSON state file. All exported methods are safe for concurrent use.
 type Registry struct {
-	mu           sync.RWMutex
-	clusters     map[string]*Record
+	mu       sync.RWMutex
+	clusters map[string]*Record
+	// sshTargets stores standalone (non-cluster) SSH hosts keyed by name.
+	sshTargets   map[string]*api.SSHTarget
 	staleAfter   time.Duration
 	offlineAfter time.Duration
 	// sshTargetRetention is how long an SSH target stays registered after
@@ -74,6 +76,7 @@ func NewRegistry(staleAfter, offlineAfter, sshTargetRetention time.Duration, sta
 	}
 	r := &Registry{
 		clusters:           make(map[string]*Record),
+		sshTargets:         make(map[string]*api.SSHTarget),
 		staleAfter:         staleAfter,
 		offlineAfter:       offlineAfter,
 		sshTargetRetention: sshTargetRetention,
@@ -164,6 +167,7 @@ func (r *Registry) Upsert(req api.HeartbeatRequest, now time.Time) (record Recor
 			target.LastSeenAt = now
 			target.Status, target.StatusReason = r.statusForLocked(now, now)
 			rec.SSHTargets[target.Name] = &target
+			delete(r.sshTargets, target.Name)
 		}
 	}
 	rec.LastSeenAt = now
@@ -258,6 +262,14 @@ func (r *Registry) Sweep(now time.Time) {
 			}
 		}
 	}
+	for name, target := range r.sshTargets {
+		if age := now.Sub(target.LastSeenAt); age > r.sshTargetRetention {
+			r.logger.Printf("standalone ssh_target=%s removed after retention (last seen %s ago, retention %s)",
+				name, truncateDuration(age), r.sshTargetRetention)
+			delete(r.sshTargets, name)
+			changed = true
+		}
+	}
 	if changed {
 		r.saveLocked(now)
 	}
@@ -284,9 +296,10 @@ func (r *Registry) statusForLocked(lastSeen, now time.Time) (string, string) {
 }
 
 type stateFile struct {
-	Version   int       `json:"version"`
-	UpdatedAt time.Time `json:"updated_at"`
-	Clusters  []*Record `json:"clusters"`
+	Version    int              `json:"version"`
+	UpdatedAt  time.Time        `json:"updated_at"`
+	Clusters   []*Record        `json:"clusters"`
+	SSHTargets []*api.SSHTarget `json:"ssh_targets,omitempty"`
 }
 
 func (r *Registry) load() error {
@@ -301,7 +314,7 @@ func (r *Registry) load() error {
 	if err := json.Unmarshal(data, &st); err != nil {
 		return fmt.Errorf("parse state file %s: %w", r.stateFile, err)
 	}
-	if st.Version != stateVersion && st.Version != legacyStateVersion {
+	if st.Version < minStateVersion || st.Version > stateVersion {
 		return fmt.Errorf("unsupported state file version %d in %s", st.Version, r.stateFile)
 	}
 	for _, rec := range st.Clusters {
@@ -313,6 +326,12 @@ func (r *Registry) load() error {
 		}
 		r.clusters[rec.ClusterName] = rec
 	}
+	for _, target := range st.SSHTargets {
+		if target == nil || target.Name == "" {
+			continue
+		}
+		r.sshTargets[target.Name] = target
+	}
 	return nil
 }
 
@@ -321,14 +340,19 @@ func (r *Registry) saveLocked(now time.Time) {
 		return
 	}
 	st := stateFile{
-		Version:   stateVersion,
-		UpdatedAt: now,
-		Clusters:  make([]*Record, 0, len(r.clusters)),
+		Version:    stateVersion,
+		UpdatedAt:  now,
+		Clusters:   make([]*Record, 0, len(r.clusters)),
+		SSHTargets: make([]*api.SSHTarget, 0, len(r.sshTargets)),
 	}
 	for _, rec := range r.clusters {
 		st.Clusters = append(st.Clusters, rec)
 	}
 	sort.Slice(st.Clusters, func(i, j int) bool { return st.Clusters[i].ClusterName < st.Clusters[j].ClusterName })
+	for _, target := range r.sshTargets {
+		st.SSHTargets = append(st.SSHTargets, target)
+	}
+	sort.Slice(st.SSHTargets, func(i, j int) bool { return st.SSHTargets[i].Name < st.SSHTargets[j].Name })
 	data, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		r.logger.Printf("failed to encode state: %v", err)
@@ -354,19 +378,60 @@ func (r *Registry) saveLocked(now time.Time) {
 	}
 }
 
-// ListSSHTargets returns a sorted discovery snapshot of every SSH target.
-// Status is computed from each target's own last-seen time.
+// UpsertSSHTargets registers or refreshes standalone (non-cluster) SSH hosts
+// without creating a cluster record. It rejects names already owned by a
+// registered Kubernetes cluster.
+func (r *Registry) UpsertSSHTargets(targets []api.SSHTarget, now time.Time) ([]api.SSHTarget, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	for i := range targets {
+		name := targets[i].Name
+		for _, rec := range r.clusters {
+			if _, exists := rec.SSHTargets[name]; exists {
+				return nil, fmt.Errorf("ssh target %q is already registered under cluster %q", name, rec.ClusterName)
+			}
+		}
+	}
+	out := make([]api.SSHTarget, 0, len(targets))
+	for i := range targets {
+		target := targets[i]
+		target.ClusterName = ""
+		target.Labels = copyLabels(target.Labels)
+		target.Users = copyStrings(target.Users)
+		target.LastSeenAt = now
+		target.Status, target.StatusReason = r.statusForLocked(now, now)
+		stored := target
+		r.sshTargets[target.Name] = &stored
+		out = append(out, target)
+	}
+	r.saveLocked(now)
+	return out, nil
+}
+
+// ListSSHTargets returns a sorted discovery snapshot of every SSH target,
+// combining cluster-scoped nodes and standalone hosts. Status is computed
+// from each target's own last-seen time.
 func (r *Registry) ListSSHTargets(now time.Time) []api.SSHTarget {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	out := make([]api.SSHTarget, 0)
+	out := make([]api.SSHTarget, 0, len(r.sshTargets))
 	for _, rec := range r.clusters {
 		for _, target := range rec.SSHTargets {
 			copyTarget := *target
+			copyTarget.Labels = copyLabels(target.Labels)
+			copyTarget.Users = copyStrings(target.Users)
 			copyTarget.Status, copyTarget.StatusReason = r.statusForLocked(target.LastSeenAt, now)
 			out = append(out, copyTarget)
 		}
+	}
+	for _, target := range r.sshTargets {
+		copyTarget := *target
+		copyTarget.Labels = copyLabels(target.Labels)
+		copyTarget.Users = copyStrings(target.Users)
+		copyTarget.Status, copyTarget.StatusReason = r.statusForLocked(target.LastSeenAt, now)
+		out = append(out, copyTarget)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
@@ -376,9 +441,18 @@ func (r *Registry) ListSSHTargets(now time.Time) []api.SSHTarget {
 func (r *Registry) GetSSHTarget(name string, now time.Time) (api.SSHTarget, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	if target, ok := r.sshTargets[name]; ok {
+		out := *target
+		out.Labels = copyLabels(target.Labels)
+		out.Users = copyStrings(target.Users)
+		out.Status, out.StatusReason = r.statusForLocked(target.LastSeenAt, now)
+		return out, true
+	}
 	for _, rec := range r.clusters {
 		if target, ok := rec.SSHTargets[name]; ok {
 			out := *target
+			out.Labels = copyLabels(target.Labels)
+			out.Users = copyStrings(target.Users)
 			out.Status, out.StatusReason = r.statusForLocked(target.LastSeenAt, now)
 			return out, true
 		}
@@ -396,6 +470,11 @@ func (r *Registry) HealthySSHTargets(now time.Time) []string {
 			if status, _ := r.statusForLocked(target.LastSeenAt, now); status == api.StatusHealthy {
 				names = append(names, name)
 			}
+		}
+	}
+	for name, target := range r.sshTargets {
+		if status, _ := r.statusForLocked(target.LastSeenAt, now); status == api.StatusHealthy {
+			names = append(names, name)
 		}
 	}
 	sort.Strings(names)

@@ -1,0 +1,24 @@
+[Unit]
+Description=Sagax Standalone Host Agent
+After=network-online.target sshd.service ssh.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/sagax/agent.env
+ExecStart=/usr/local/bin/sagax-agent \
+  --ssh-only \
+  --identity-dir=/var/lib/sagax-agent \
+  --ssh-user-ca-out=/etc/ssh/sagax_user_ca.pub
+StateDirectory=sagax-agent
+StateDirectoryMode=0700
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/sagax-agent /etc/ssh
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

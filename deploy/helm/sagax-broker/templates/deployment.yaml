@@ -126,6 +126,15 @@ spec:
             - --enroll-kubernetes
             - --enroll-kubernetes-sa
             - {{ printf "system:serviceaccount:%s:%s" .Release.Namespace .Values.enrollment.kubernetes.serviceAccountName | quote }}
+            {{- /* Absent on --reuse-values upgrades from older charts; empty disables Kubernetes agent enrollment. */}}
+            {{- with .Values.enrollment.kubernetes.agentServiceAccountName }}
+            - --enroll-kubernetes-agent-sa
+            - {{ printf "system:serviceaccount:%s:%s" $.Release.Namespace . | quote }}
+            {{- with $.Values.enrollment.kubernetes.agentSubjectPattern }}
+            - --enroll-kubernetes-agent-subject-pattern
+            - {{ . | quote }}
+            {{- end }}
+            {{- end }}
             - --enroll-kubernetes-audience
             - {{ .Values.enrollment.kubernetes.audience | quote }}
             {{- end }}

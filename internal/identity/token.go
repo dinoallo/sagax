@@ -126,9 +126,12 @@ func secretMatches(storedHex, secret string) bool {
 // TokenRecord is the broker-side description of an enrollment token. The
 // secret itself is never stored, only its SHA-256.
 type TokenRecord struct {
-	ID        string    `json:"id"`
-	Hash      string    `json:"hash"`
-	Subject   string    `json:"subject"`
+	ID      string `json:"id"`
+	Hash    string `json:"hash"`
+	Subject string `json:"subject"`
+	// Role controls whether the token enrolls a regular client ("client", the
+	// default) or an agent ("agent", which receives OU=agent).
+	Role      string    `json:"role,omitempty"`
 	ExpiresAt time.Time `json:"expires_at"`
 	// MaxUses limits how many certificates one token can issue. Zero means
 	// unlimited until the token expires.
@@ -224,6 +227,10 @@ func (s *TokenStore) Authenticate(raw string, now time.Time) (*Identity, error) 
 	if !secretMatches(rec.Hash, t.Secret) {
 		return nil, ErrTokenInvalid
 	}
+	role, err := NormalizeRole(rec.Role)
+	if err != nil {
+		return nil, ErrTokenInvalid
+	}
 	if rec.MaxUses > 0 && s.uses[rec.ID] >= rec.MaxUses {
 		return nil, ErrTokenExhausted
 	}
@@ -232,6 +239,7 @@ func (s *TokenStore) Authenticate(raw string, now time.Time) (*Identity, error) 
 	return &Identity{
 		Subject:   firstNonEmpty(rec.Subject, t.ID),
 		Name:      firstNonEmpty(rec.Subject, t.ID),
+		Role:      role,
 		Method:    MethodToken,
 		ExpiresAt: rec.ExpiresAt,
 	}, nil

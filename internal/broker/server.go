@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -384,30 +385,36 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, api.Error{Error: api.ErrorUnauthorized, Message: err.Error(), HealthyClusters: []string{}})
 		return
 	}
-	// The enrollment credential defines the subject. Do not let the CSR
-	// choose it, otherwise a token minted for one user could issue a
-	// certificate for another common name.
-	subject := strings.TrimSpace(ident.Subject)
-	if subject == "" {
-		subject = strings.TrimSpace(req.Subject)
+	role, err := identity.NormalizeRole(ident.Role)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, api.Error{Error: api.ErrorUnauthorized, Message: err.Error(), HealthyClusters: []string{}})
+		return
 	}
-	if subject == "" {
-		subject = csr.Subject.CommonName
+	subject, err := resolveEnrollSubject(ident, role, req, csr)
+	if err != nil {
+		s.logger.Printf("enroll subject rejected remote=%s role=%s: %v", remoteIP(r.RemoteAddr), role, err)
+		writeError(w, http.StatusBadRequest, api.Error{Error: api.ErrorInvalidCSR, Message: err.Error(), HealthyClusters: []string{}})
+		return
 	}
 	now := time.Now().UTC()
-	certPEM, expiresAt, err := s.issuer.Issue(csr, subject, now)
+	certPEM, expiresAt, err := s.issuer.IssueWithRole(csr, subject, role, now)
 	if err != nil {
-		s.logger.Printf("enroll issue failed subject=%s: %v", subject, err)
+		s.logger.Printf("enroll issue failed subject=%s role=%s: %v", subject, role, err)
 		writeError(w, http.StatusInternalServerError, api.Error{Error: api.ErrorEnrollRejected, Message: "failed to issue client certificate", HealthyClusters: []string{}})
 		return
 	}
-	s.logger.Printf("enroll issued subject=%s method=%s remote=%s expires=%s", subject, ident.Method, remoteIP(r.RemoteAddr), expiresAt.Format(time.RFC3339))
-	writeJSON(w, http.StatusOK, api.EnrollResponse{
+	resp := api.EnrollResponse{
 		CertificatePEM: string(certPEM),
 		CAPEM:          string(s.issuer.CACertPEM()),
 		Subject:        subject,
+		Role:           role,
 		ExpiresAt:      expiresAt,
-	})
+	}
+	if s.sshCA != nil {
+		resp.SSHUserCAPublicKey = s.sshCA.PublicKeyLine()
+	}
+	s.logger.Printf("enroll issued subject=%s role=%s method=%s remote=%s expires=%s", subject, role, ident.Method, remoteIP(r.RemoteAddr), expiresAt.Format(time.RFC3339))
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // authenticateEnroll resolves the caller identity from the TLS client
@@ -459,9 +466,14 @@ func (s *Server) renewalIdentity(r *http.Request, req api.EnrollRequest) (*ident
 	if requested := strings.TrimSpace(req.Subject); requested != "" && requested != subject {
 		return nil, errors.New("renewal cannot change the certificate subject")
 	}
+	role := identity.RoleClient
+	if identity.IsAgentCert(peer) {
+		role = identity.RoleAgent
+	}
 	return &identity.Identity{
 		Subject:   subject,
 		Name:      subject,
+		Role:      role,
 		Method:    identity.MethodRenewal,
 		ExpiresAt: peer.NotAfter,
 	}, nil
@@ -515,9 +527,14 @@ func (s *Server) expiredCertificateIdentity(certPEM string, csr *x509.Certificat
 	}); err != nil {
 		return nil, fmt.Errorf("verify expired certificate: %w", err)
 	}
+	role := identity.RoleClient
+	if identity.IsAgentCert(cert) {
+		role = identity.RoleAgent
+	}
 	return &identity.Identity{
 		Subject:   cert.Subject.CommonName,
 		Name:      cert.Subject.CommonName,
+		Role:      role,
 		Method:    "expired-cert-renewal",
 		ExpiresAt: cert.NotAfter,
 	}, nil
@@ -605,17 +622,22 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, api.Error{Error: api.ErrorInvalidRequest, Message: "invalid JSON: " + err.Error(), HealthyClusters: []string{}})
 		return
 	}
-	if strings.TrimSpace(req.ClusterName) == "" {
-		writeError(w, http.StatusBadRequest, api.Error{Error: api.ErrorInvalidRequest, Message: "cluster_name is required", HealthyClusters: []string{}})
-		return
-	}
-	if strings.TrimSpace(req.ClusterUID) == "" {
-		writeError(w, http.StatusBadRequest, api.Error{Error: api.ErrorInvalidRequest, Message: "cluster_uid is required", HealthyClusters: []string{}})
-		return
-	}
-	if reason := validateKubeconfig(req.Kubeconfig, req.APIServer); reason != "" {
-		writeError(w, http.StatusBadRequest, api.Error{Error: api.ErrorInvalidKubeconfig, Message: reason, HealthyClusters: []string{}})
-		return
+	clusterName := strings.TrimSpace(req.ClusterName)
+	clusterUID := strings.TrimSpace(req.ClusterUID)
+	standalone := clusterName == "" && clusterUID == "" && len(req.SSHTargets) > 0 && req.Kubeconfig == "" && strings.TrimSpace(req.APIServer) == ""
+	if !standalone {
+		if clusterName == "" {
+			writeError(w, http.StatusBadRequest, api.Error{Error: api.ErrorInvalidRequest, Message: "cluster_name is required", HealthyClusters: []string{}})
+			return
+		}
+		if clusterUID == "" {
+			writeError(w, http.StatusBadRequest, api.Error{Error: api.ErrorInvalidRequest, Message: "cluster_uid is required", HealthyClusters: []string{}})
+			return
+		}
+		if reason := validateKubeconfig(req.Kubeconfig, req.APIServer); reason != "" {
+			writeError(w, http.StatusBadRequest, api.Error{Error: api.ErrorInvalidKubeconfig, Message: reason, HealthyClusters: []string{}})
+			return
+		}
 	}
 	if reason := validateSSHTargets(&req); reason != "" {
 		writeError(w, http.StatusBadRequest, api.Error{Error: api.ErrorInvalidRequest, Message: reason, HealthyClusters: []string{}})
@@ -628,6 +650,16 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	now := time.Now().UTC()
+	if standalone {
+		targets, err := s.reg.UpsertSSHTargets(req.SSHTargets, now)
+		if err != nil {
+			writeError(w, http.StatusConflict, api.Error{Error: api.ErrorInvalidRequest, Message: err.Error(), HealthyClusters: []string{}})
+			return
+		}
+		s.logger.Printf("heartbeat standalone ssh_targets=%d", len(targets))
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	rec, uidChanged := s.reg.Upsert(req, now)
 	s.logger.Printf("heartbeat cluster=%s uid=%s status=%s kubeconfig=%t uid_changed=%t", rec.ClusterName, rec.ClusterUID, rec.Status, req.Kubeconfig != "", uidChanged)
 	w.WriteHeader(http.StatusNoContent)
@@ -644,6 +676,10 @@ func (s *Server) handleClusters(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleClusterPath(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, api.Error{Error: "method_not_allowed", Message: "GET is required", HealthyClusters: []string{}})
+		return
+	}
+	if identity.IsAgentCert(s.peerCertificate(r)) {
+		writeError(w, http.StatusForbidden, api.Error{Error: api.ErrorForbidden, Message: "agent certificates cannot read cluster credentials", HealthyClusters: []string{}})
 		return
 	}
 	name := strings.TrimPrefix(r.URL.Path, api.PathClusters+"/")
@@ -739,4 +775,40 @@ func writeError(w http.ResponseWriter, status int, e api.Error) {
 		e.HealthyTargets = []string{}
 	}
 	writeJSON(w, status, e)
+}
+
+// resolveEnrollSubject determines the certificate CommonName for an enrollment
+// request. For regular client tokens and exact agent subjects, the credential
+// always dictates the subject. For agent fleet tokens whose subject contains a
+// glob pattern (for example "pve/*"), the CSR or request subject must match
+// that pattern.
+func resolveEnrollSubject(ident *identity.Identity, role string, req api.EnrollRequest, csr *x509.CertificateRequest) (string, error) {
+	pattern := strings.TrimSpace(ident.Subject)
+	if role == identity.RoleAgent && strings.Contains(pattern, "*") {
+		candidate := strings.TrimSpace(req.Subject)
+		if candidate == "" {
+			candidate = strings.TrimSpace(csr.Subject.CommonName)
+		}
+		if candidate == "" {
+			return "", fmt.Errorf("agent enrollment token pattern %q requires a CSR common name", pattern)
+		}
+		if strings.Contains(candidate, "*") || strings.ContainsAny(candidate, " \t\r\n") {
+			return "", fmt.Errorf("requested agent subject %q is invalid", candidate)
+		}
+		if pattern != "*" {
+			ok, err := path.Match(pattern, candidate)
+			if err != nil || !ok {
+				return "", fmt.Errorf("requested agent subject %q does not match allowed pattern %q", candidate, pattern)
+			}
+		}
+		return candidate, nil
+	}
+	subject := pattern
+	if subject == "" {
+		subject = strings.TrimSpace(req.Subject)
+	}
+	if subject == "" {
+		subject = strings.TrimSpace(csr.Subject.CommonName)
+	}
+	return subject, nil
 }
