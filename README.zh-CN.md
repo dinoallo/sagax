@@ -7,20 +7,40 @@ token）；本地 `sagax` CLI 自动发现健康集群，并把凭据写入当�
 临时文件，**全程不读写 `~/.kube/config`**。
 
 ```text
-+------------------------------+          +--------------------------------------+
-| Target Kubernetes cluster a  |          | sagaxd (mTLS :8443, TLS 1.3, HTTP/2) |
-|                              |          |                                      |
-|  +------------------------+  | heartbeat|  Cluster registry                    |
-|  | sagax-agent            |---------->|  - cluster_name -> record + kubeconfig|
-|  | (Deployment)           |  |  15s     |  - healthy / stale / offline        |
-|  +------------------------+  |          |  - 10s status sweeper                |
-+------------------------------+          +---------------+----------------------+
-                                                          ^
-                                                          | mTLS
-                                          +---------------+----------------------+
-                                          | sagax CLI (Codex sessions/worktrees) |
-                                          |  /tmp/sagax-<session>-<cluster>/kc    |
-                                          +--------------------------------------+
+    +---------------------------------------------------------------------------+
+    | sagaxd broker (singleton)                                                 |
+    | mTLS :8443 - TLS 1.3 - HTTP/2                                             |
+    |                                                                           |
+    | Cluster registry                                                          |
+    |   - cluster_name -> record + kubeconfig                                   |
+    |   - healthy / stale / offline                                             |
+    |   - status sweeper every 10s                                              |
+    |                                                                           |
+    | Enrollment endpoint (optional)                                            |
+    |   - POST /v1/enroll                                                       |
+    |   - one-time token, TokenReview, or existing client cert (renewal)        |
+    |   - signs CSR with the CA key -> short-lived client certificate           |
+    +-----------------^-------------------------------------------^-------------+
+                      | heartbeat                  TLS 1.3 / mTLS |
+                      | every 15s        login / ls / use / exec  |
+                      |                                           |
++---------------------+------------------+    +-------------------+--------------------+
+| Target Kubernetes cluster              |    | CLI host (Codex session/worktree)      |
+|                                        |    |                                        |
+| sagax-agent (Deployment, 1 replica)    |    | sagax login                            |
+|   - heartbeat every 15s:               |    |   one-time token -> CSR -> cert        |
+|     metadata + kubeconfig              |    | sagax ls                               |
+|   - source: pre-provisioned kubeconfig |    |   GET /v1/clusters (no kubeconfig)     |
+|     or TokenRequest API (in-cluster)   |    | sagax use / exec                       |
+|                                        |    |   GET /v1/clusters/{name}/credentials  |
+| Kubernetes API server                  |    |   -> /tmp/sagax-<session>-<cluster>/   |
+|   - TokenRequest (agent, optional)     |    |      kubeconfig (0600)                 |
+|   - kubectl / helm from the CLI        |    | kubectl / helm: session KUBECONFIG     |
+|     (data plane, direct)               |    |   never touches ~/.kube/config         |
++---------------------^------------------+    +-------------------+--------------------+
+                      |                                           |
+                      +-------------------------------------------+
+             kubectl / helm (data plane, direct; never through sagaxd)
 ```
 
 ## 组件
