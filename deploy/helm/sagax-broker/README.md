@@ -84,6 +84,23 @@ kubectl -n sagax-system create secret generic sagax-enroll-tokens \
 If the image is in a private registry, also set `image.repository` and
 `image.tag` (and optionally `imagePullSecrets`).
 
+#### Choosing an enrollment method
+
+Both methods issue the same short-lived client certificate, but they differ in
+how the broker authenticates the request and what they require:
+
+- `enrollment.tokenSecret` (`sagax token new`): per-token `--subject`,
+  one-time use (`--max-uses`), and a CA pin when minted with `--ca`. It needs a
+  mounted Secret and `--enroll-state-file` for the use counters, and works for
+  brokers outside Kubernetes.
+- `enrollment.kubernetes.enabled` (`kubectl create token`): no token file to
+  manage, but the token is reusable until it expires and every user of the
+  same ServiceAccount shares the same certificate identity. The CLI needs
+  `--ca ca.crt` on the first login, and the broker must be able to reach the
+  Kubernetes API server with `create tokenreviews` permission.
+
+See [Choosing an enrollment method](../../../docs/deployment.md#choosing-an-enrollment-method) in the deployment guide for the full comparison and limitations.
+
 ### TLS
 
 The chart creates a `kubernetes.io/tls` Secret with `ca.crt`, `tls.crt` and
@@ -173,6 +190,9 @@ container port instead.
 | `enrollment.kubernetes.serviceAccountName` | string | `sagax-enroller` | ServiceAccount users present a token for |
 | `enrollment.kubernetes.audience` | string | `sagax-enroll` | Audience required by the TokenReview check |
 | `enrollment.kubernetes.issuerGroups` | list | `[]` | Groups allowed to mint tokens for that ServiceAccount |
+| `enrollment.kubernetes.agentServiceAccountName` | string | `sagax-agent-enroller` | ServiceAccount whose tokens enroll agents (OU=agent); empty disables Kubernetes agent enrollment |
+| `enrollment.kubernetes.agentSubjectPattern` | string | `"*"` | Glob pattern constraining agent CSR common names |
+| `enrollment.kubernetes.agentIssuerGroups` | list | `[]` | Groups allowed to mint agent enrollment tokens for `agentServiceAccountName` |
 | `podSecurityContext` | map | non-root, `65534:65534`, `fsGroupChangePolicy: OnRootMismatch` | Pod security context |
 | `securityContext` | map | drop `ALL`, read-only root FS | Container security context |
 | `service.type` | string | `ClusterIP` | `ClusterIP`, `NodePort` or `LoadBalancer` |

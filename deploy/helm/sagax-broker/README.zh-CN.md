@@ -79,6 +79,22 @@ kubectl -n sagax-system create secret generic sagax-enroll-tokens \
 --set enrollment.tokenSecret=sagax-enroll-tokens
 ```
 
+#### 选择签发方式
+
+两种方式最终都会签发同样的短期客户端证书，区别在于 Broker 如何认证签发
+请求，以及各自需要哪些条件：
+
+- `enrollment.tokenSecret`（`sagax token new`）：每个 token 有自己的
+  `--subject`，支持一次性使用（`--max-uses`），用 `--ca` 生成时内嵌 CA pin。它需要
+  挂载 Secret，并用 `--enroll-state-file` 保存使用计数；Broker 可以在
+  Kubernetes 之外运行。
+- `enrollment.kubernetes.enabled`（`kubectl create token`）：不需要维护 token
+  文件，但 token 在过期前可以重复使用，而且同一个 ServiceAccount 的所有用户
+  共享同一个证书身份。CLI 首次登录需要 `--ca ca.crt`，Broker 必须能访问
+  Kubernetes API server 并具有 `create tokenreviews` 权限。
+
+完整对比和限制见部署指南的[选择证书签发方式](../../../docs/deployment.zh-CN.md#选择证书签发方式)。
+
 ### TLS
 
 Chart 会创建一个包含 `ca.crt`、`tls.crt` 和 `tls.key` 的
@@ -159,6 +175,9 @@ Chart 使用针对容器端口的 `tcpSocket` 探针。
 | `enrollment.kubernetes.serviceAccountName` | string | `sagax-enroller` | 用户呈现 token 的 ServiceAccount |
 | `enrollment.kubernetes.audience` | string | `sagax-enroll` | TokenReview 要求的 audience |
 | `enrollment.kubernetes.issuerGroups` | list | `[]` | 允许为该 ServiceAccount 签发 token 的组 |
+| `enrollment.kubernetes.agentServiceAccountName` | string | `sagax-agent-enroller` | 其 token 用于签发 agent（OU=agent）证书的 ServiceAccount；留空则关闭 Kubernetes agent 签发 |
+| `enrollment.kubernetes.agentSubjectPattern` | string | `"*"` | 限制 agent CSR common name 的 glob 模式 |
+| `enrollment.kubernetes.agentIssuerGroups` | list | `[]` | 允许为 `agentServiceAccountName` 签发 agent token 的组 |
 | `podSecurityContext` | map | 非 root，`65534:65534`，`fsGroupChangePolicy: OnRootMismatch` | Pod 安全上下文 |
 | `securityContext` | map | 丢弃 `ALL`、只读根文件系统 | 容器安全上下文 |
 | `service.type` | string | `ClusterIP` | `ClusterIP`、`NodePort` 或 `LoadBalancer` |

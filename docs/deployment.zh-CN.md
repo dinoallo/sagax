@@ -335,6 +335,64 @@ operator                             user / sagax CLI                sagaxd
    |                                        | verify GET /v1/clusters  |
 ```
 
+### 选择证书签发方式
+
+两种方式的最终结果相同：`sagaxd` 签发一张短期客户端证书，CLI 把它保存到
+`~/.config/sagax/identity/`。区别在于 Broker 如何认证签发请求，以及各自需要
+哪些运维条件。
+
+| | 一次性 token 文件（`sagax1`） | Kubernetes TokenReview |
+|---|---|---|
+| 签发方式 | `sagax token new` 离线生成 | `kubectl create token` 由 API server 签发 |
+| Broker 侧状态 | JSON 文件保存 SHA-256 记录，支持热加载 | 无；每次签发调用 TokenReview |
+| 一次性 | `--max-uses`（默认 `1`） | 过期前可重复使用 |
+| 证书身份 | 每个 token 一个 `--subject` | 共享 ServiceAccount 用户名 |
+| 首次登录信任 | 用 `--ca` 生成时内嵌 CA pin，否则需要 `--ca ca.crt` | 需要 `--ca ca.crt` |
+| Broker 要求 | CA 私钥 + token 文件；不需要访问 Kubernetes API | CA 私钥 + API 访问 + `create tokenreviews` 权限 |
+| Kubernetes 之外 | 可用 | 仅当 Broker 能访问 API server 时可用 |
+| 适用场景 | 按用户签发、Broker 在 K8s 之外 | K8s 原生、用 RBAC 控制 token 签发 |
+
+同时启用两种方式时，Broker 按以下顺序尝试：已有客户端证书（续期）、
+`X-Sagax-Enroll-Token` 头（token 文件）、`Authorization: Bearer` 头
+（Kubernetes）。CLI 的 `--auth-method auto` 会识别 `sagax1` token 并使用 token
+方式，否则使用 Kubernetes 方式。
+
+#### Token 文件的限制
+
+- token 文件是静态产物：运维需要生成、挂载或复制到 Broker，并负责轮换。Broker
+  会热加载，但「大小和修改时间都相同」的替换不会被检测到。
+- `max_uses` 要在重启后保留，必须配置 `--enroll-state-file`；否则计数会重置，
+  token 在过期前可以被重复使用。
+- 每次成功签发都会同步写状态文件；磁盘慢会拖慢签发。
+- 过期 token 记录不会自动清理，文件会一直增长，直到运维清理。
+- 停用 token 只能阻止新的签发，不能吊销已经签发的证书；证书会一直有效到 TTL
+  到期，并在 `--enroll-renewal-grace`（默认 `24h`）内仍可自续期。需要更小的窗口
+  就把宽限期设为 `0`。
+- 任何能写 token 文件的人都能添加一条 token 记录。请让 Broker 只读，并控制
+  Secret 或主机路径的写权限。
+- token 是 bearer 凭据：任何看到它的人都能在 TTL 和 `max_uses` 范围内签发。
+
+#### Kubernetes TokenReview 的限制
+
+- ServiceAccount token 在过期前可以重复使用，没有 `max_uses`，也没有 replay
+  cache；泄露的 token 可以在 TTL（例如 15 分钟）内签发多张证书。
+- 同一个 ServiceAccount 的所有用户拿到的证书 CN 相同，Broker 无法在审计日志
+  或基于 subject 的授权策略中区分他们。需要按用户区分身份时，请为每个用户
+  使用独立的 ServiceAccount。
+- token 不能内嵌 CA pin。`sagax login` 首次登录必须传 `--ca ca.crt`；它目前
+  没有 `--ca-pin` 参数（只有 `sagax-agent` 支持，见
+  [提案 0001](proposals/0001-enrollment-ca-trust.zh-CN.md)）。
+- Broker 必须能访问 Kubernetes API server，并持有一个具有
+  `create tokenreviews` 权限的 ServiceAccount token；这给 Broker 增加了一个
+  凭据和一个可用性依赖。
+- Broker 自己的 ServiceAccount token 会挂载进 Pod。它由 kubelet 轮换，但仍然
+  是需要保护的凭据。
+- `kubectl create token` 需要为 enroller ServiceAccount 创建
+  `serviceaccounts/token` 的权限。`enrollment.kubernetes.issuerGroups` 可以
+  委派该权限，但它仍然是一项高权限操作。
+- 吊销行为与 token 文件相同：停用 token 只能阻止新的签发，已签发的证书在 TTL
+  加续期宽限期之内仍然有效。
+
 ### 在 Broker 上开启证书签发
 
 `sagaxd --enroll` 要求提供 `--ca-key`（Broker 用 CA 私钥签发 CLI 证书），并且
@@ -353,9 +411,10 @@ ServiceAccount 用户名。CSR 里的 CN 不会被信任，因此为 `alice` 签
 ### 一次性 token（token 文件）
 
 `sagax token new` 只打印一次 token，落盘的只有它的 SHA-256。token 有 TTL 和
-`--max-uses` 次数限制（默认 `1`）。token 内嵌 CA 证书的 SHA-256，因此首次连接
-无需单独的 CA 文件就能锁定 Broker。token 文件变化时会自动重新加载，因此挂载
-Kubernetes Secret 也不需要重启。这种方式同样适用于 Kubernetes 之外的 Broker：
+`--max-uses` 次数限制（默认 `1`）。用 `--ca ca.crt` 生成时，token 内嵌 CA 证书的
+SHA-256，因此首次连接无需单独的 CA 文件就能锁定 Broker。token 文件变化时会
+自动重新加载，因此挂载 Kubernetes Secret 也不需要重启。这种方式同样适用于
+Kubernetes 之外的 Broker：
 
 ```bash
 sagax token new --ttl 1h --subject alice --ca ca.crt --out tokens.json

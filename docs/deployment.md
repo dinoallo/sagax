@@ -363,6 +363,75 @@ operator                             user / sagax CLI                sagaxd
    |                                        | verify GET /v1/clusters  |
 ```
 
+### Choosing an enrollment method
+
+Both methods end the same way: `sagaxd` signs a short-lived client certificate
+and the CLI stores it under `~/.config/sagax/identity/`. They differ in how
+the broker authenticates the enrollment request and in what they require
+operationally.
+
+| | One-time token file (`sagax1`) | Kubernetes ServiceAccount token (TokenReview) |
+|---|---|---|
+| Minted by | `sagax token new`, offline | `kubectl create token`, by the API server |
+| Broker state | JSON file of SHA-256 records; hot-reloaded | None; TokenReview on every enrollment |
+| One-time use | `--max-uses` (default `1`) | Reusable until the token expires |
+| Certificate identity | Per-token `--subject` | Shared ServiceAccount username |
+| First-login trust | CA pin embedded when minted with `--ca`; otherwise `--ca ca.crt` | `--ca ca.crt` required |
+| Broker requirements | CA key + token file; no Kubernetes API access | CA key + API access + `create tokenreviews` |
+| Works outside Kubernetes | Yes | Only with Kubernetes API access |
+| Best for | Per-user enrollment, standalone brokers | Kubernetes-native, RBAC-controlled minting |
+
+When both methods are enabled, the broker tries them in this order: an
+existing client certificate (renewal), the `X-Sagax-Enroll-Token` header
+(token file), then the `Authorization: Bearer` header (Kubernetes). The CLI's
+`--auth-method auto` detects a `sagax1` token and uses the token method;
+otherwise it uses Kubernetes.
+
+#### Token file limitations
+
+- The token file is a static artifact: the operator must generate it, mount or
+  copy it to the broker, and rotate it. The broker hot-reloads it, but a
+  replacement with the same size and modification time is not detected.
+- `--enroll-state-file` is required for `max_uses` to survive a restart.
+  Without it the counters reset and a token can be reused until it expires.
+- The state file is written synchronously on every successful enrollment; a
+  slow volume delays enrollment.
+- Expired token records are not garbage-collected. The file grows until the
+  operator prunes it.
+- Revoking a token stops new enrollments but does not revoke certificates
+  already issued. They stay valid until the certificate TTL expires and,
+  within `--enroll-renewal-grace` (default `24h`), can still renew
+  themselves; set the grace to `0` for a smaller window.
+- Anyone who can write the token file can add a token record. Keep it
+  read-only to the broker and control writes to the Secret or host path.
+- The token is a bearer credential: anyone who sees it can enroll within its
+  TTL and `max_uses`.
+
+#### Kubernetes TokenReview limitations
+
+- A ServiceAccount token is reusable until it expires. There is no
+  `max_uses` and no replay cache, so a leaked token can enroll multiple
+  certificates within its TTL (for example 15 minutes).
+- Every user of the same ServiceAccount gets the same certificate CN. The
+  broker cannot distinguish them in audit logs or subject-based
+  authorization. Use a separate ServiceAccount per user if you need per-user
+  identity.
+- The token cannot embed a CA pin. `sagax login` must pass `--ca ca.crt` on
+  the first login; it has no `--ca-pin` flag yet (only `sagax-agent` does,
+  see [proposal 0001](proposals/0001-enrollment-ca-trust.md)).
+- The broker must reach the Kubernetes API server and hold a ServiceAccount
+  token with `create tokenreviews`. This adds a credential and an
+  availability dependency to the broker.
+- The broker's own ServiceAccount token is mounted into the pod. It is
+  rotated by kubelet, but it is still a credential to protect.
+- `kubectl create token` needs permission to create
+  `serviceaccounts/token` for the enroller ServiceAccount.
+  `enrollment.kubernetes.issuerGroups` can delegate that permission, but it
+  is still a privileged operation.
+- Revocation is the same as the token file: stopping the token stops new
+  enrollments, but issued certificates remain valid until their TTL plus
+  the renewal grace window.
+
 ### Enable enrollment on the broker
 
 `sagaxd --enroll` requires `--ca-key`, because the broker signs the CLI
@@ -383,10 +452,11 @@ certificate for another CN.
 ### One-time tokens (token file)
 
 `sagax token new` prints the token once and writes only its SHA-256 to the
-token file. Tokens have a TTL and a `--max-uses` limit (default `1`). The
-token also carries the SHA-256 of the CA certificate, so the first connection
-pins the broker without a separate CA file. The token file is reloaded when
-it changes, which makes a mounted Kubernetes Secret work without a restart.
+token file. Tokens have a TTL and a `--max-uses` limit (default `1`). When
+minted with `--ca ca.crt`, the token also carries the SHA-256 of the CA
+certificate, so the first connection pins the broker without a separate CA
+file. The token file is reloaded when it changes, which makes a mounted
+Kubernetes Secret work without a restart.
 This method also works for brokers outside Kubernetes:
 
 ```bash

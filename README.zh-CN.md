@@ -179,6 +179,8 @@ kubectl -n sagax-system create token sagax-enroller \
   --audience sagax-enroll --duration 15m
 ```
 
+两种方式各有取舍；对比和限制见[选择证书签发方式](docs/deployment.zh-CN.md#选择证书签发方式)。
+
 ### 2. 用 sagax-agent 接入一个集群
 
 这一步假设 Broker 已经在运行；否则请先看[部署 Broker](docs/deployment.zh-CN.md#部署-broker)。向

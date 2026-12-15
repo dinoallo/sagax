@@ -18,7 +18,8 @@ podAnnotations: {}
 podLabels: {}
 
 serviceAccount:
-  # The broker does not call the Kubernetes API.
+  # The broker does not call the Kubernetes API unless
+  # enrollment.kubernetes.enabled=true, in which case it calls TokenReview.
   create: true
   name: ""
   annotations: {}
@@ -77,6 +78,9 @@ tls:
 #     and a ClusterRole that can create tokenreviews.
 #   - tokenSecret: a Secret containing a JSON file of one-time token records
 #     generated with `sagax token new`.
+#
+# See the chart README or docs/deployment.md for the trade-offs and
+# limitations of each method.
 enrollment:
   enabled: false
   # Lifetime of issued client certificates.

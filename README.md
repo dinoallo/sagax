@@ -198,6 +198,8 @@ kubectl -n sagax-system create token sagax-enroller \
   --audience sagax-enroll --duration 15m
 ```
 
+Both methods have trade-offs; see [Choosing an enrollment method](docs/deployment.md#choosing-an-enrollment-method) for the comparison and limitations.
+
 ### 2. Connect a cluster with sagax-agent
 
 This assumes a broker is already running; otherwise see
